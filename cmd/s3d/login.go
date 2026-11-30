@@ -85,7 +85,7 @@ func runLoginCmd(ctx context.Context, configPath string, disableStdin bool) {
 
 // preAuthorizedKeyFromEnv returns the pre-authorized key set in the
 // environment, or nil when the variable is unset.
-func preAuthorizedKeyFromEnv() (types.PrivateKey, error) {
+func preAuthorizedKeyFromEnv() (*sdk.PreAuthorizedKey, error) {
 	v := os.Getenv(preAuthorizedKeyEnvVar)
 	if v == "" {
 		return nil, nil
@@ -94,15 +94,15 @@ func preAuthorizedKeyFromEnv() (types.PrivateKey, error) {
 	key, err := hex.DecodeString(v)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not valid hex: %w", preAuthorizedKeyEnvVar, err)
-	} else if len(key) < 32 {
-		return nil, fmt.Errorf("%s must be at least 32 bytes", preAuthorizedKeyEnvVar)
+	} else if len(key) != 32 {
+		return nil, fmt.Errorf("%s must be 32 bytes", preAuthorizedKeyEnvVar)
 	}
-	return key, nil
+	return sdk.ImportPreAuthorizedKey([32]byte(key)), nil
 }
 
 // connectPreAuthorized registers the app with a key the indexer has already
 // authorized, so no approval in the browser is needed.
-func connectPreAuthorized(ctx context.Context, indexerURL, phrase string, key types.PrivateKey) (*sdk.SDK, error) {
+func connectPreAuthorized(ctx context.Context, indexerURL, phrase string, key *sdk.PreAuthorizedKey) (*sdk.SDK, error) {
 	builder, err := newSDKBuilder(indexerURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create SDK builder: %w", err)
@@ -153,7 +153,7 @@ func missingRegistrationEnv() error {
 // and the indexer URL. The indexer URL and recovery phrase come from the
 // environment, with a prompt for whichever is unset. Without a pre-authorized
 // key the connection is approved in the browser.
-func appKeyFromPrompts(ctx context.Context, key types.PrivateKey) (types.PrivateKey, string, error) {
+func appKeyFromPrompts(ctx context.Context, key *sdk.PreAuthorizedKey) (types.PrivateKey, string, error) {
 	indexerURL := os.Getenv(indexerURLEnvVar)
 	if indexerURL == "" {
 		indexerURL = promptIndexerURL()
