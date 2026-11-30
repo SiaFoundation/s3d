@@ -110,6 +110,13 @@ func (s *IndexdSDK) ObjectEvents(ctx context.Context, cursor slabs.Cursor, limit
 	return s.inner.ObjectEvents(ctx, after, limit)
 }
 
+// ObjectEventSummaries returns the same events as ObjectEvents without the
+// objects' slab layouts.
+func (s *IndexdSDK) ObjectEventSummaries(ctx context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEventSummary, error) {
+	after := sdk.EventCursor{After: cursor.After, AfterID: cursor.Key}
+	return s.inner.ObjectEventSummaries(ctx, after, limit)
+}
+
 // PruneSlabs releases the slabs no remaining object references, which frees
 // the pinned storage a deleted object was using. Only slabs pinned prior to
 // before are released.
