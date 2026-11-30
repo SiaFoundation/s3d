@@ -207,6 +207,7 @@ type SDK interface {
 	Download(ctx context.Context, obj *sdk.Object, rnge *s3.ObjectRange) (io.ReadCloser, error)
 	Object(ctx context.Context, id types.Hash256) (*sdk.Object, error)
 	ObjectEvents(ctx context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEvent, error)
+	ObjectEventSummaries(ctx context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEventSummary, error)
 	OptimalDataSize(ctx context.Context) (int64, error)
 	Upload(ctx context.Context, obj *sdk.Object, r io.Reader, opts ...sdk.UploadOption) (*sdk.Object, error)
 	UploadPacked(ctx context.Context, opts ...sdk.UploadOption) (PackedUpload, error)
@@ -936,7 +937,7 @@ func (s *Sia) syncBatch(ctx context.Context, cursor slabs.Cursor) (slabs.Cursor,
 			s.logger.Warn("skipping event with nil object", zap.Stringer("objectID", &ev.ID))
 			processed++
 			continue
-		} else if meta, ok := snapshotMetadata(ev.Object); ok {
+		} else if meta, ok := snapshotMetadata(ev.Object.Metadata()); ok {
 			if !s.handleSnapshotObject(ev.ID, meta) {
 				break
 			}
@@ -981,9 +982,9 @@ func (s *Sia) syncBatch(ctx context.Context, cursor slabs.Cursor) (slabs.Cursor,
 
 // snapshotMetadata parses the object's metadata and reports whether it tags
 // the object as a snapshot.
-func snapshotMetadata(obj *sdk.Object) (objects.SnapshotMetadata, bool) {
+func snapshotMetadata(raw []byte) (objects.SnapshotMetadata, bool) {
 	var meta objects.SnapshotMetadata
-	if raw := obj.Metadata(); len(raw) == 0 || json.Unmarshal(raw, &meta) != nil {
+	if len(raw) == 0 || json.Unmarshal(raw, &meta) != nil {
 		return objects.SnapshotMetadata{}, false
 	}
 	return meta, meta.Type == objects.SnapshotType

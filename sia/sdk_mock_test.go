@@ -335,6 +335,26 @@ func TestIndexdSDKObjectEvents(t *testing.T) {
 			t.Fatal("the cursor returned the event it was built from")
 		}
 	}
+
+	summaries, err := s.ObjectEventSummaries(ctx, slabs.Cursor{}, 100)
+	if err != nil {
+		t.Fatalf("event summaries: %v", err)
+	}
+	var summary *sdk.ObjectEventSummary
+	for i := range summaries {
+		if summaries[i].ID == sealed.ID() {
+			summary = &summaries[i]
+		}
+	}
+	if summary == nil {
+		t.Fatalf("the pinned object is absent from %d summaries", len(summaries))
+	}
+	if summary.Object == nil {
+		t.Fatal("a write summary carried no object")
+	}
+	if !bytes.Equal(summary.Object.Metadata, obj.Metadata()) {
+		t.Fatalf("the summary carries metadata %s, the object %s", summary.Object.Metadata, obj.Metadata())
+	}
 }
 
 // TestIndexdSDKUpload drives the streaming upload CreateSnapshot takes, which
