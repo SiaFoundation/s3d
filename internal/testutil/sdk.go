@@ -122,18 +122,15 @@ func (o *uploadedObject) seal(metadata []byte) sdk.SealedObject {
 }
 
 // handle returns a new SDK object standing for the uploaded one, carrying its
-// metadata the way one from the real SDK does.
-//
-// s.mu must be held.
+// metadata the way one from the real SDK does. The caller must hold s.mu.
 func (s *MemorySDK) handle(obj *uploadedObject) *sdk.Object {
 	h := sdk.NewEmptyObject().WithMetadata(obj.metadata)
 	s.handles[h] = obj.id()
 	return h
 }
 
-// lookup resolves an issued object to the uploaded one it stands for.
-//
-// s.mu must be held.
+// lookup resolves an issued object to the uploaded one it stands for. The
+// caller must hold s.mu.
 func (s *MemorySDK) lookup(obj *sdk.Object) (*uploadedObject, error) {
 	id, ok := s.handles[obj]
 	if !ok {
@@ -223,9 +220,8 @@ func (s *MemorySDK) SetEvents(events []sdk.ObjectEvent) {
 	s.events = events
 }
 
-// eventsAfter returns the events following cursor, up to the given limit.
-//
-// s.mu must be held.
+// eventsAfter returns the events following cursor, up to the given limit. The
+// caller must hold s.mu.
 func (s *MemorySDK) eventsAfter(cursor slabs.Cursor, limit int) []sdk.ObjectEvent {
 	sorted := slices.Clone(s.events)
 	slices.SortFunc(sorted, func(a, b sdk.ObjectEvent) int {
