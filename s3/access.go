@@ -62,6 +62,9 @@ type operation struct {
 	// headerTagConditions marks a request whose X-Amz-Tagging tags are
 	// condition keys of its action.
 	headerTagConditions bool
+	// partRead marks a GetPart request. Its action depends on the state of the
+	// upload, so its handler checks the action once the upload is resolved.
+	partRead bool
 	// formAuth marks a POST Object request, which authenticates through its
 	// form fields. Its handler authorizes the caller once it has verified
 	// them, so it is not given an action.
@@ -104,6 +107,8 @@ func (s *s3) authorize(r *http.Request, caller *auth.Caller, bucket, object stri
 		// the handler checks the action once the body, copy source or
 		// addressed version supplies its keys
 		err = access.assertAnyAllowedInBucket(op.action)
+	case op.partRead:
+		err = access.assertAnyAllowedInBucket(actionGetObject, actionGetObjectVersion)
 	case isObjectAction(op.action) && access.usesExistingTags(op.action):
 		// the handler checks the read against the existing tags of the
 		// version it looks up, so only a read no existing tags could allow
@@ -374,6 +379,19 @@ func (a *bucketAccess) assertListAllowed(object string) error {
 		"s3:max-keys": {strconv.Itoa(DefaultMaxBucketKeys)},
 	})
 	return a.check(requestContext, actionListBucket, bucketARN(a.bucket))
+}
+
+// hideMissingPart is [bucketAccess.hideMissing] for a missing upload or part,
+// which only a caller that some existing tags could allow to read the key is
+// told about. An upload ID is unguessable, so a read of the key gates it rather
+// than a listing of the bucket.
+func (a *bucketAccess) hideMissingPart(err error, object string) error {
+	if errors.Is(err, s3errs.ErrNoSuchUpload) || errors.Is(err, s3errs.ErrNoSuchPart) {
+		if a.assertObjectCouldBeAllowed(actionGetObject, object) != nil && a.assertObjectCouldBeAllowed(actionGetObjectVersion, object) != nil {
+			return s3errs.ErrAccessDenied
+		}
+	}
+	return err
 }
 
 // hideMissingSource is [bucketAccess.hideMissing] for errors the backend

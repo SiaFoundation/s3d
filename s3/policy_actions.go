@@ -89,6 +89,7 @@ var policyActionResources = map[string]string{
 	"s3:getbucketwebsite":                                 resourceTypeBucket,
 	"s3:getdataaccess":                                    resourceTypeNone,
 	"s3:getencryptionconfiguration":                       resourceTypeBucket,
+	"s3:getincompleteupload":                              resourceTypeObject,
 	"s3:getintelligenttieringconfiguration":               resourceTypeBucket,
 	"s3:getinventoryconfiguration":                        resourceTypeBucket,
 	"s3:getjobtagging":                                    resourceTypeNone,

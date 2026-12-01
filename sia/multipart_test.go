@@ -758,7 +758,7 @@ func TestMultipartUpload(t *testing.T) {
 	}
 
 	memSDK := testutil.NewMemorySDK()
-	memSDK.SetSlabSize(24) // small slab so the test object meets the upload threshold
+	memSDK.SetSlabSize(1 << 20) // small slab so the test object spans several slabs
 	backend, err := sia.New(t.Context(), memSDK, store, dir,
 		sia.WithLogger(log))
 	if err != nil {
@@ -777,25 +777,114 @@ func TestMultipartUpload(t *testing.T) {
 	}
 	bid := bucketID(t, store, bucket)
 
-	// create a multipart upload with a single small part
-	partData := []byte("hello multipart upload")
-	res, err := s3Tester.CreateMultipartUpload(t.Context(), bucket, object, nil)
+	createUpload := func() string {
+		t.Helper()
+		res, err := s3Tester.Client().CreateMultipartUpload(t.Context(), &service.CreateMultipartUploadInput{
+			Bucket:            aws.String(bucket),
+			Key:               aws.String(object),
+			ChecksumAlgorithm: s3Types.ChecksumAlgorithmCrc32,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *res.UploadId
+	}
+	readPart := func(uploadID string, partNumber int32, rnge *s3.ObjectRangeRequest) (*service.GetPartOutput, []byte) {
+		t.Helper()
+		part, err := s3Tester.GetPart(t.Context(), bucket, object, uploadID, partNumber, rnge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer part.Body.Close()
+		body, err := io.ReadAll(part.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return part, body
+	}
+
+	// create a multipart upload with a full size first part and a small
+	// second one
+	part1 := bytes.Repeat([]byte("a"), int(s3.MinUploadPartSize))
+	part2 := []byte("hello multipart upload")
+	uploadID := createUpload()
+	up1, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 1, part1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploadID := *res.UploadId
-
-	up, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 1, partData)
+	up2, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 2, part2)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// read a range of the second part while the upload is active
+	rnge := &s3.ObjectRangeRequest{Start: 6, End: 14}
+	part, body := readPart(uploadID, 2, rnge)
+	if string(body) != "multipart" {
+		t.Fatal("unexpected", string(body))
+	} else if aws.ToString(part.ETag) != aws.ToString(up2.ETag) {
+		t.Fatal("unexpected", aws.ToString(part.ETag))
+	} else if part.MultipartUploadStatus != s3Types.MultipartUploadStatusInProgress {
+		t.Fatal("unexpected", part.MultipartUploadStatus)
+	} else if aws.ToString(part.ContentRange) != "bytes 6-14/22" {
+		t.Fatal("unexpected", aws.ToString(part.ContentRange))
+	} else if part.ChecksumCRC32 != nil {
+		t.Fatal("unexpected checksum on a ranged read")
+	}
+
+	if part.StorageClass != s3Types.StorageClassStandard {
+		t.Fatal("unexpected", part.StorageClass)
+	}
+
+	// a part that was not uploaded
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID, 3, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchPart, err)
+
+	// replacing the part serves the new bytes under the new ETag
+	part2 = []byte("hello multipart replaced")
+	up2, err = s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 2, part2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, body = readPart(uploadID, 2, nil)
+	if !bytes.Equal(body, part2) {
+		t.Fatal("unexpected", string(body))
+	} else if aws.ToString(part.ETag) != aws.ToString(up2.ETag) {
+		t.Fatal("unexpected", aws.ToString(part.ETag))
+	} else if aws.ToString(part.ChecksumCRC32) != aws.ToString(up2.ChecksumCRC32) {
+		t.Fatal("unexpected", aws.ToString(part.ChecksumCRC32))
+	} else if aws.ToInt64(part.ContentLength) != int64(len(part2)) {
+		t.Fatal("unexpected", aws.ToInt64(part.ContentLength))
 	}
 
 	_, err = s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, uploadID, []s3Types.CompletedPart{
-		{PartNumber: aws.Int32(1), ETag: up.ETag},
+		{PartNumber: aws.Int32(1), ETag: up1.ETag},
+		{PartNumber: aws.Int32(2), ETag: up2.ETag},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// the completed part is served by its number from the upload directory
+	part, body = readPart(uploadID, 2, rnge)
+	if string(body) != "multipart" {
+		t.Fatal("unexpected", string(body))
+	} else if aws.ToString(part.ETag) != aws.ToString(up2.ETag) {
+		t.Fatal("unexpected", aws.ToString(part.ETag))
+	} else if part.MultipartUploadStatus != s3Types.MultipartUploadStatusCompleted {
+		t.Fatal("unexpected", part.MultipartUploadStatus)
+	}
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID, 3, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchPart, err)
+
+	// a request without an upload ID is not served as a plain object read
+	_, err = s3Tester.Client().GetPart(t.Context(), &service.GetPartInput{
+		Bucket:     aws.String(bucket),
+		Key:        aws.String(object),
+		UploadId:   aws.String(""),
+		PartNumber: aws.Int32(1),
+	})
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchUpload, err)
 
 	// verify the completed object references the upload directory
 	obj, err := store.GetObject(bid, object, s3.NoVersion(), nil)
@@ -813,21 +902,22 @@ func TestMultipartUpload(t *testing.T) {
 	}
 
 	// verify GetObject serves the correct data from disk
+	data := append(slices.Clone(part1), part2...)
 	getObj, err := s3Tester.GetObject(t.Context(), bucket, object, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := io.ReadAll(getObj.Body)
+	body, err = io.ReadAll(getObj.Body)
 	if err != nil {
 		t.Fatal(err)
-	} else if !bytes.Equal(body, partData) {
+	} else if !bytes.Equal(body, data) {
 		t.Fatal("data mismatch for completed multipart object")
 	}
 
-	// run the upload loop to upload the object to Sia, then the pin loop
-	// to finalize the pin and release the on-disk file
-	backend.UploadObjects(t.Context())
-	backend.PinObjects(t.Context())
+	// flush the object to Sia, which pins it and releases the on-disk file
+	if err := backend.FlushObjects(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	// verify the object is now on Sia
 	obj, err = store.GetObject(bid, object, s3.NoVersion(), nil)
@@ -865,9 +955,209 @@ func TestMultipartUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(body, partData) {
+	if !bytes.Equal(body, data) {
 		t.Fatal("data mismatch after upload to Sia")
 	}
+
+	// the part is served from Sia by its offset in the object
+	part, body = readPart(uploadID, 2, rnge)
+	if string(body) != "multipart" {
+		t.Fatal("unexpected", string(body))
+	} else if part.MultipartUploadStatus != s3Types.MultipartUploadStatusCompleted {
+		t.Fatal("unexpected", part.MultipartUploadStatus)
+	}
+	part, body = readPart(uploadID, 2, nil)
+	if !bytes.Equal(body, part2) {
+		t.Fatal("unexpected", string(body))
+	} else if aws.ToString(part.ChecksumCRC32) != aws.ToString(up2.ChecksumCRC32) {
+		t.Fatal("unexpected", aws.ToString(part.ChecksumCRC32))
+	}
+
+	// a second upload to the same key replaces the object and its upload ID
+	uploadID2 := createUpload()
+	up, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID2, 1, part2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, uploadID2, []s3Types.CompletedPart{
+		{PartNumber: aws.Int32(1), ETag: up.ETag},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID, 2, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchUpload, err)
+	part, body = readPart(uploadID2, 1, nil)
+	if !bytes.Equal(body, part2) {
+		t.Fatal("unexpected", string(body))
+	} else if part.MultipartUploadStatus != s3Types.MultipartUploadStatusCompleted {
+		t.Fatal("unexpected", part.MultipartUploadStatus)
+	}
+
+	// an aborted upload
+	uploadID3 := createUpload()
+	if _, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID3, 1, part2); err != nil {
+		t.Fatal(err)
+	}
+	part, _ = readPart(uploadID3, 1, nil)
+	if part.MultipartUploadStatus != s3Types.MultipartUploadStatusInProgress {
+		t.Fatal("unexpected", part.MultipartUploadStatus)
+	} else if err := s3Tester.AbortMultipartUpload(t.Context(), bucket, object, uploadID3); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID3, 1, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchUpload, err)
+
+	// a completion with a gap in its part numbers is readable while active
+	// but not once completed
+	uploadID4 := createUpload()
+	up1, err = s3Tester.UploadPart(t.Context(), bucket, object, uploadID4, 1, part1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up3, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID4, 3, part2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, body = readPart(uploadID4, 3, nil)
+	if !bytes.Equal(body, part2) {
+		t.Fatal("unexpected", string(body))
+	}
+	_, err = s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, uploadID4, []s3Types.CompletedPart{
+		{PartNumber: aws.Int32(1), ETag: up1.ETag},
+		{PartNumber: aws.Int32(3), ETag: up3.ETag},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID4, 3, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchUpload, err)
+	_, err = s3Tester.GetPart(t.Context(), bucket, object, uploadID4, 1, nil)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchUpload, err)
+}
+
+// TestGetPartCleanup checks that a part being read is removed, and its disk
+// usage released, only once the reader releases it.
+func TestGetPartCleanup(t *testing.T) {
+	backend, store := testutil.NewBackend(t)
+	dir := backend.Dir
+	s3Tester := testutil.NewTester(t, testutil.WithBackend(backend))
+
+	const (
+		bucket = "cleanup-bucket"
+		object = "uploaded"
+	)
+	if err := s3Tester.CreateBucket(t.Context(), bucket); err != nil {
+		t.Fatal(err)
+	}
+	bid := bucketID(t, store, bucket)
+
+	small := []byte("hello multipart upload")
+	assertBuffered := func(want int64) {
+		t.Helper()
+		if stats, err := backend.UploadStats(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if stats.BufferUsed != want {
+			t.Fatal("unexpected", stats.BufferUsed)
+		}
+	}
+	// the part is read through the backend, since the handler closes its
+	// reader before the response reaches the client
+	openPart := func(uploadID string, partNumber int32) *s3.GetPartResult {
+		t.Helper()
+		id, err := s3.ParseUploadID(uploadID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := backend.GetPart(t.Context(), bid, object, id, partNumber, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return part
+	}
+	readAll := func(part *s3.GetPartResult, want []byte) {
+		t.Helper()
+		body, err := io.ReadAll(part.Body)
+		if err != nil {
+			t.Fatal(err)
+		} else if !bytes.Equal(body, want) {
+			t.Fatal("unexpected", string(body))
+		} else if err := part.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	awaitRemoved := func(path string) {
+		t.Helper()
+		for range 100 {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("expected", path, "to be removed")
+	}
+
+	// an upload aborted while a part is being read keeps the bytes on disk,
+	// and charged, until the reader closes
+	upload, err := s3Tester.CreateMultipartUpload(t.Context(), bucket, object, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadID := aws.ToString(upload.UploadId)
+	if _, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 1, small); err != nil {
+		t.Fatal(err)
+	}
+	assertBuffered(int64(len(small)))
+
+	part := openPart(uploadID, 1)
+	uploadDir := filepath.Join(dir, sia.UploadsDirectory, uploadID)
+	if err := s3Tester.AbortMultipartUpload(t.Context(), bucket, object, uploadID); err != nil {
+		t.Fatal(err)
+	}
+	assertBuffered(int64(len(small)))
+	if _, err := os.Stat(uploadDir); err != nil {
+		t.Fatal(err)
+	}
+	readAll(part, small)
+	awaitRemoved(uploadDir)
+	assertBuffered(0)
+
+	// a completion that drops a part being read keeps that part on disk, and
+	// charged, until the reader closes
+	upload, err = s3Tester.CreateMultipartUpload(t.Context(), bucket, object, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadID = aws.ToString(upload.UploadId)
+	first := bytes.Repeat([]byte("a"), int(s3.MinUploadPartSize))
+	up1, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 1, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up2, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 2, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3Tester.UploadPart(t.Context(), bucket, object, uploadID, 3, small); err != nil {
+		t.Fatal(err)
+	}
+
+	part = openPart(uploadID, 3)
+	dropped := filepath.Join(dir, sia.UploadsDirectory, uploadID, "3")
+	_, err = s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, uploadID, []s3Types.CompletedPart{
+		{PartNumber: aws.Int32(1), ETag: up1.ETag},
+		{PartNumber: aws.Int32(2), ETag: up2.ETag},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBuffered(s3.MinUploadPartSize + 2*int64(len(small)))
+	if _, err := os.Stat(dropped); err != nil {
+		t.Fatal(err)
+	}
+	readAll(part, small)
+	awaitRemoved(dropped)
+	assertBuffered(s3.MinUploadPartSize + int64(len(small)))
 }
 
 func TestMultipartUploadPartCopy(t *testing.T) {
