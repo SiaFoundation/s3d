@@ -25,7 +25,6 @@ import (
 	"github.com/SiaFoundation/s3d/sia/objects"
 	"github.com/SiaFoundation/s3d/sia/persist/sqlite"
 	"github.com/aws/aws-sdk-go-v2/aws"
-	service "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	stypes "go.sia.tech/core/types"
 	sdk "go.sia.tech/siastorage"
@@ -2107,15 +2106,14 @@ func TestPutObjectUndeclaredLength(t *testing.T) {
 // replaceOnFirstRead runs fn once, after the first object metadata read.
 type replaceOnFirstRead struct {
 	sia.Store
-	fired bool
-	fn    func()
+	fn func()
 }
 
 func (s *replaceOnFirstRead) GetObjectWithTags(bucket s3.BucketID, object string, version s3.VersionRequest, partNumber *int32) (*objects.Object, error) {
 	obj, err := s.Store.GetObjectWithTags(bucket, object, version, partNumber)
-	if s.fn != nil && !s.fired {
-		s.fired = true
-		s.fn()
+	if fn := s.fn; fn != nil {
+		s.fn = nil
+		fn()
 	}
 	return obj, err
 }
@@ -2187,26 +2185,22 @@ func TestGetObjectReplacedMidRead(t *testing.T) {
 				}
 			}
 
-			resp, err := s3Tester.Client().GetObject(t.Context(), &service.GetObjectInput{
-				Bucket: aws.String(bucket),
-				Key:    aws.String(key),
-			})
+			obj, err := s3Tester.GetObject(t.Context(), bucket, key, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer resp.Body.Close()
+			defer obj.Body.Close()
 
-			body, err := io.ReadAll(resp.Body)
+			body, err := io.ReadAll(obj.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			// whichever version is served, the metadata must describe the bytes
-			sum := md5.Sum(body)
-			if got := aws.ToInt64(resp.ContentLength); got != int64(len(body)) {
-				t.Fatal("content length mismatch", got, len(body))
-			} else if want := `"` + hex.EncodeToString(sum[:]) + `"`; aws.ToString(resp.ETag) != want {
-				t.Fatal("etag mismatch", aws.ToString(resp.ETag), want)
+			// the metadata must describe the bytes, and the replacement wins
+			if obj.Size != int64(len(body)) {
+				t.Fatal("content length mismatch", obj.Size, len(body))
+			} else if obj.ContentMD5 != md5.Sum(body) {
+				t.Fatal("etag mismatch", obj.ContentMD5, md5.Sum(body))
 			} else if !bytes.Equal(body, second) {
 				t.Fatal("expected the replacement body", len(body))
 			}
