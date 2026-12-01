@@ -278,6 +278,10 @@ To restore the newest snapshot, choose the newest entry by `CREATED` date.
 The snapshot reflects the database at that point. Later writes, uploads
 still buffered on disk, and unfinished multipart uploads are outside it.
 
+The restored database also brings back the users, access keys and bucket
+policies of that time. A key you deleted or a bucket policy you removed after
+the snapshot is active again, so revoke it again after switching.
+
 If you try the restored database before switching, stop the original instance
 and pause applications that write to it. s3d still runs background jobs, which
 can change data on Sia.
