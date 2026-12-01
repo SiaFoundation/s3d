@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -405,6 +406,136 @@ func (s *Sia) UploadPartCopy(ctx context.Context, srcBucket s3.BucketID, srcObje
 // ListParts lists uploaded parts for a multipart upload.
 func (s *Sia) ListParts(ctx context.Context, bucket s3.BucketID, object string, uploadID s3.UploadID, page s3.ListPartsPage) (*s3.ListPartsResult, error) {
 	return s.store.ListParts(bucket, object, uploadID, page.PartNumberMarker, page.MaxParts)
+}
+
+// HeadUpload returns the state a part read of the upload is authorized
+// against.
+func (s *Sia) HeadUpload(ctx context.Context, bucket s3.BucketID, object string, uploadID s3.UploadID) (*s3.UploadState, error) {
+	upload, err := s.store.MultipartUpload(bucket, object, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	state := uploadState(upload)
+	return &state, nil
+}
+
+// GetPart reads the part a multipart upload ID and part number address, from
+// disk while the upload or the version it completed into is buffered there
+// and from Sia once the version is pinned.
+func (s *Sia) GetPart(ctx context.Context, bucket s3.BucketID, object string, uploadID s3.UploadID, partNumber int32, requested *s3.ObjectRangeRequest) (*s3.GetPartResult, error) {
+	part, err := s.store.GetPart(bucket, object, uploadID, int(partNumber))
+	if err != nil {
+		return nil, err
+	}
+	rnge, err := requested.Range(part.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	var body io.ReadCloser
+	if part.Directory != nil {
+		body, err = s.openPart(*part.Directory, part.Part, !part.Completed, rnge)
+		if errors.Is(err, fs.ErrNotExist) {
+			// the file was replaced or pinned between the lookup and the open,
+			// so resolve the same upload again
+			part, err = s.store.GetPart(bucket, object, uploadID, int(partNumber))
+			if err != nil {
+				return nil, err
+			} else if rnge, err = requested.Range(part.Size); err != nil {
+				return nil, err
+			} else if part.Directory != nil {
+				body, err = s.openPart(*part.Directory, part.Part, !part.Completed, rnge)
+			}
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("failed to open part file: %w", err)
+		}
+	}
+	if body == nil {
+		if part.SiaObject == nil {
+			return nil, fmt.Errorf("part cannot be found on disk or on Sia")
+		}
+		siaObj, err := s.sdk.UnsealObject(part.SiaObject.Sealed)
+		if err != nil {
+			return nil, fmt.Errorf("failed to unseal object: %w", err)
+		}
+		objRange := s3.ObjectRange{Start: part.Offset, Length: part.Size}
+		if rnge != nil {
+			objRange = s3.ObjectRange{Start: part.Offset + rnge.Start, Length: rnge.Length}
+		}
+		if objRange.Length == 0 {
+			body = io.NopCloser(bytes.NewReader(nil))
+		} else if body, err = s.sdk.Download(ctx, siaObj, &objRange); err != nil {
+			return nil, fmt.Errorf("failed to download part: %w", err)
+		}
+	}
+
+	return partResult(part, rnge, body), nil
+}
+
+// partResult is the stored part as the S3 API reports it.
+func partResult(part *objects.MultipartPart, rnge *s3.ObjectRange, body io.ReadCloser) *s3.GetPartResult {
+	res := &s3.GetPartResult{
+		UploadState: uploadState(&part.MultipartUpload),
+		Body:        body,
+		ContentMD5:  part.ContentMD5,
+		Range:       rnge,
+		Size:        part.Size,
+	}
+	if part.ChecksumAlgorithm != "" && part.Checksum != nil {
+		res.Checksum = &s3.RequestChecksum{Algorithm: part.ChecksumAlgorithm.HeaderSuffix(), Sum: part.Checksum}
+	}
+	return res
+}
+
+// uploadState is the stored upload as the S3 API authorizes against it.
+func uploadState(upload *objects.MultipartUpload) s3.UploadState {
+	return s3.UploadState{
+		Completed:         upload.Completed,
+		VersioningEnabled: upload.VersioningEnabled,
+		Versioned:         upload.Versioned,
+		VersionID:         upload.VersionID,
+		Tags:              upload.Tags,
+	}
+}
+
+// openPart opens the part file under the upload directory and holds the
+// directory, and for an active upload the part's own directory and file,
+// against removal until the reader is closed.
+func (s *Sia) openPart(directory string, part objects.Part, active bool, r *s3.ObjectRange) (_ io.ReadCloser, err error) {
+	uploadPath := filepath.Join(s.uploadDir(), directory)
+	numberPath := filepath.Join(uploadPath, fmt.Sprintf("%d", part.PartNumber))
+	partPath := filepath.Join(numberPath, part.Filename)
+	unlock := s.lockUpload(uploadPath)
+	if active {
+		// a replacement removes the file and a completion that drops the part
+		// removes its directory, so both are held for the reader
+		unlocks := []func(){s.lockUpload(partPath), s.lockUpload(numberPath), unlock}
+		unlock = func() {
+			for _, u := range unlocks {
+				u()
+			}
+		}
+	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
+
+	f, err := os.Open(partPath)
+	if err != nil {
+		return nil, err
+	}
+	var reader io.Reader = f
+	if r != nil {
+		if _, err := f.Seek(r.Start, io.SeekStart); err != nil {
+			f.Close()
+			return nil, err
+		}
+		reader = io.LimitReader(f, r.Length)
+	}
+	return &lockedUploadReader{Reader: reader, c: f, unlock: unlock}, nil
 }
 
 // CompleteMultipartUpload completes a multipart upload.

@@ -57,6 +57,7 @@ const (
 	actionDeleteObjectVersion              = "s3:DeleteObjectVersion"
 	actionAbortMultipartUpload             = "s3:AbortMultipartUpload"
 	actionListMultipartUploadParts         = "s3:ListMultipartUploadParts"
+	actionGetIncompleteUpload              = "s3:GetIncompleteUpload"
 	actionGetObjectRetention               = "s3:GetObjectRetention"
 	actionPutObjectRetention               = "s3:PutObjectRetention"
 	actionGetObjectLegalHold               = "s3:GetObjectLegalHold"
