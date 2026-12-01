@@ -239,8 +239,10 @@ func TestOpenAndRemoveUpload(t *testing.T) {
 
 	// removeUpload while the reader is open should mark deleted but not
 	// remove the file from disk
-	if err := s.removeUpload(filePath); err != nil {
+	if deferred, err := s.removeUpload(filePath, 0); err != nil {
 		t.Fatal(err)
+	} else if !deferred {
+		t.Fatal("expected the removal to be deferred")
 	}
 	if _, err := os.Stat(filePath); err != nil {
 		t.Fatal("file should still exist on disk while reader is open:", err)
@@ -293,8 +295,10 @@ func TestOpenAndRemoveUpload(t *testing.T) {
 	if err := os.WriteFile(filePath2, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.removeUpload(filePath2); err != nil {
+	if deferred, err := s.removeUpload(filePath2, 0); err != nil {
 		t.Fatal(err)
+	} else if deferred {
+		t.Fatal("expected the removal to happen immediately")
 	}
 	if _, err := os.Stat(filePath2); !os.IsNotExist(err) {
 		t.Fatal("file should have been removed immediately when no reader is open")
