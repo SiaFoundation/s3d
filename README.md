@@ -170,7 +170,9 @@ parts and assembled server-side on completion.
 
 Each part is uploaded individually to the Sia network. On completion, the parts
 are assembled into the final object. `UploadPartCopy` is supported for
-assembling objects from existing data without re-uploading.
+assembling objects from existing data without re-uploading. `GetPart` reads one
+part by its upload ID and number, during the upload and after completion, for
+uploads initiated on this version or later.
 
 ## Admin API
 
@@ -576,6 +578,7 @@ data.
 | CompleteMultipartUpload | ✓ | |
 | AbortMultipartUpload | ✓ | |
 | ListParts | ✓ | |
+| GetPart | ✓ | |
 | ListMultipartUploads | ✓ | |
 
 ## Configuration

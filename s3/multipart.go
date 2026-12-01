@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/textproto"
 	"slices"
@@ -88,6 +89,40 @@ type UploadPartCopyResult struct {
 type ListPartsPage struct {
 	PartNumberMarker int
 	MaxParts         int64
+}
+
+// UploadState is what a part read is authorized against, from the multipart
+// upload serving it or the object it completed into.
+type UploadState struct {
+	// Completed reports whether the upload completed into an object.
+	Completed bool
+
+	// VersioningEnabled reports whether bucket versioning was enabled when the
+	// upload was initiated.
+	VersioningEnabled bool
+
+	// VersionID and Versioned are those of the completed object, as on
+	// [Object].
+	VersionID string
+	Versioned bool
+
+	// Tags are the completed object's tags, or the upload's while it is
+	// active.
+	Tags TagSet
+}
+
+// GetPartResult is a part read by its upload ID and number.
+type GetPartResult struct {
+	UploadState
+
+	Body       io.ReadCloser
+	ContentMD5 [16]byte
+	Range      *ObjectRange
+	Size       int64
+
+	// Checksum is the part's additional digest, nil when the upload has no
+	// algorithm.
+	Checksum *RequestChecksum
 }
 
 // ListPartsResult contains metadata about uploaded parts.
@@ -253,6 +288,18 @@ func (s *s3) routeMultipartUpload(r *http.Request, object, uploadID string) (ope
 			return s3errs.ErrNoSuchUpload
 		}
 		return handle(w, r, access, object, validatedID)
+	}}, nil
+}
+
+// routeGetPart routes requests that contain '?part' in the query string. The
+// read they require depends on the upload, so its handler authorizes them.
+func (s *s3) routeGetPart(object string) (operation, error) {
+	return operation{partRead: true, serve: func(w http.ResponseWriter, r *http.Request, access *bucketAccess) error {
+		uploadID, err := ParseUploadID(r.URL.Query().Get("uploadId"))
+		if err != nil {
+			return s3errs.ErrNoSuchUpload
+		}
+		return s.getPart(w, r, access, object, uploadID)
 	}}, nil
 }
 
@@ -537,6 +584,99 @@ func (s *s3) addUploadPart(w http.ResponseWriter, r *http.Request, access *bucke
 
 	writeChecksumValueHeader(w, res.Checksum)
 	w.Header().Set("ETag", FormatETag(res.ContentMD5[:], 0))
+	return nil
+}
+
+// assertPartAllowed checks the read a part requires, which the state of its
+// upload decides, against the existing tags of the upload or of the version
+// serving it.
+func (a *bucketAccess) assertPartAllowed(object string, upload *UploadState) error {
+	action := actionGetObject
+	version := NoVersion()
+	if upload.VersioningEnabled {
+		action = actionGetObjectVersion
+		if upload.Completed && upload.Versioned {
+			version = SpecificVersion(upload.VersionID)
+		}
+	}
+	if err := a.assertVersionAllowed(action, object, version, upload.Tags, nil); err != nil {
+		return err
+	} else if upload.Completed {
+		return nil
+	}
+	return a.assertVersionAllowed(actionGetIncompleteUpload, object, version, upload.Tags, nil)
+}
+
+// getPart handles GetPart requests.
+//
+// https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPart.html
+func (s *s3) getPart(w http.ResponseWriter, r *http.Request, access *bucketAccess, object string, uploadID UploadID) error {
+	bucket := access.bucket
+	log := s.logger.With(
+		zap.String("bucket", bucket),
+		zap.String("object", object),
+		zap.Stringer("uploadID", uploadID),
+	)
+	log.Debug("get part")
+
+	partNumber, err := parsePartNumber(r.URL.Query().Get("partNumber"))
+	if err != nil {
+		return err
+	} else if partNumber == nil {
+		return s3errs.ErrInvalidArgument
+	}
+
+	upload, err := s.backend.HeadUpload(r.Context(), access.bucketID, object, uploadID)
+	if err != nil {
+		return access.hideMissingPart(err, object)
+	} else if err := access.assertPartAllowed(object, upload); err != nil {
+		return err
+	}
+
+	part, err := s.backend.GetPart(r.Context(), access.bucketID, object, uploadID, *partNumber, parseRangeHeader(r.Header.Get("Range")))
+	if err != nil {
+		return access.hideMissingPart(err, object)
+	}
+	defer part.Body.Close()
+
+	// the upload may have completed since it was authorized above
+	if err := access.assertPartAllowed(object, &part.UploadState); err != nil {
+		return err
+	}
+
+	status := "IN_PROGRESS"
+	if part.Completed {
+		status = "COMPLETED"
+	}
+	w.Header().Set("x-amz-multipart-upload-status", status)
+	if part.Versioned {
+		w.Header().Set("x-amz-version-id", FormatVersion(part.VersionID))
+	}
+	// a ranged read reports no digest, since one would let the client check a
+	// slice against the whole part's checksum
+	if part.Range == nil && checksumModeEnabled(r) {
+		writeChecksumValueHeader(w, part.Checksum)
+	}
+	w.Header().Set("ETag", FormatETag(part.ContentMD5[:], 0))
+	w.Header().Set("Content-Type", defaultObjectContentType)
+	w.Header().Set("x-amz-storage-class", "STANDARD")
+	w.Header().Set("Accept-Ranges", "bytes")
+	if part.Range != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", part.Range.Start, part.Range.Start+part.Range.Length-1, part.Size))
+		w.Header().Set("Content-Length", strconv.FormatInt(part.Range.Length, 10))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.Header().Set("Content-Length", strconv.FormatInt(part.Size, 10))
+	}
+
+	body := newErrTrackingReader(part.Body)
+	if _, err := io.Copy(w, body); err != nil {
+		if readErr := body.Err(); readErr != nil {
+			log.Error("failed to read part body", zap.Error(readErr))
+		} else {
+			log.Debug("failed to write part body", zap.Error(err))
+		}
+	}
 	return nil
 }
 
