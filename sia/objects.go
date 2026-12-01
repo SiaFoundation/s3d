@@ -107,6 +107,8 @@ type (
 	lockedUpload struct {
 		deleted  bool
 		refCount int
+		// size is the disk usage released with the deferred removal.
+		size int64
 	}
 
 	lockedUploadReader struct {
@@ -158,6 +160,7 @@ func (s *Sia) lockUpload(path string) func() {
 						zap.String("path", path),
 						zap.Error(err))
 				}
+				s.releaseDiskUsage(lu.size)
 			}
 		}
 	}
@@ -216,23 +219,31 @@ func (s *Sia) openUpload(bucket s3.BucketID, name, versionID string, filename *s
 	return &lockedUploadReader{Reader: reader, c: closer, unlock: unlock}, nil
 }
 
-func (s *Sia) removeUpload(path string) error {
+// removeUpload removes the upload at path, deferring the removal until the last
+// reader releases it. It reports whether the removal was deferred, in which case
+// size is released with it.
+func (s *Sia) removeUpload(path string, size int64) (deferred bool, _ error) {
 	s.lockedUploadsMu.Lock()
 	if lu, ok := s.lockedUploads[path]; ok {
 		lu.deleted = true
+		lu.size += size
 		s.lockedUploadsMu.Unlock()
-		return nil
+		return true, nil
 	}
 	s.lockedUploadsMu.Unlock()
 
-	return os.RemoveAll(path)
+	return false, os.RemoveAll(path)
 }
 
 func (s *Sia) cleanupOrphan(path string, size int64) {
-	if err := s.removeUpload(path); err != nil {
+	deferred, err := s.removeUpload(path, size)
+	if err != nil {
 		s.logger.Warn("failed to remove orphaned upload file",
 			zap.String("path", path),
 			zap.Error(err))
+	}
+	if deferred {
+		size = 0 // the removal releases the bytes when it runs
 	}
 	s.releaseDiskUsage(size)
 }

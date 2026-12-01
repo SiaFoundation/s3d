@@ -828,7 +828,7 @@ func (s *Sia) deleteOrphanedUploads() (int, error) { //nolint:revive
 		if _, ok := lookup[entry.Name()]; !ok {
 			path := filepath.Join(s.uploadDir(), entry.Name())
 			s.logger.Warn("removing orphaned upload", zap.String("path", path))
-			if err := s.removeUpload(path); err != nil {
+			if _, err := s.removeUpload(path, 0); err != nil {
 				s.logger.Error("failed to remove orphaned upload", zap.String("path", path), zap.Error(err))
 				continue
 			}
