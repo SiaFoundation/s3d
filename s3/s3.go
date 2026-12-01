@@ -280,6 +280,28 @@ type Backend interface {
 	//   [ErrNoSuchUpload] must be returned.
 	ListParts(ctx context.Context, bucket BucketID, object string, uploadID UploadID, page ListPartsPage) (*ListPartsResult, error)
 
+	// GetPart reads the part a multipart upload ID and part number address,
+	// from the active upload or from the object it completed into.
+	//
+	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
+	//
+	// - If the upload ID is not known, was aborted, was initiated before
+	//   GetPart was supported or completed with a gap in its part numbers,
+	//   [ErrNoSuchUpload] must be returned.
+	//
+	// - If the upload has no part with the given number, [ErrNoSuchPart] must
+	//   be returned.
+	GetPart(ctx context.Context, bucket BucketID, object string, uploadID UploadID, partNumber int32, rnge *ObjectRangeRequest) (*GetPartResult, error)
+
+	// HeadUpload returns the state a part read of the upload is authorized
+	// against, so a caller can authorize the read before a part is resolved.
+	//
+	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
+	//
+	// - If the upload ID is not addressable, as for GetPart,
+	//   [ErrNoSuchUpload] must be returned.
+	HeadUpload(ctx context.Context, bucket BucketID, object string, uploadID UploadID) (*UploadState, error)
+
 	// CompleteMultipartUpload completes a multipart upload by assembling the
 	// previously uploaded parts into the final object.
 	//
@@ -778,7 +800,9 @@ var errServiceRootMethod = errors.New("method not allowed on the service root")
 // left to the handler, so it runs after authorization.
 func (s *s3) route(r *http.Request, bucket, object string) (operation, error) {
 	query := r.URL.Query()
-	if uploadID := query.Get("uploadId"); uploadID != "" {
+	if _, ok := query["part"]; ok && object != "" && r.Method == http.MethodGet {
+		return s.routeGetPart(object)
+	} else if uploadID := query.Get("uploadId"); uploadID != "" {
 		return s.routeMultipartUpload(r, object, uploadID)
 	} else if _, ok := query["uploads"]; ok {
 		return s.routeMultipartUploadBase(r, bucket, object)

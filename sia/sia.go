@@ -279,10 +279,12 @@ type Store interface {
 	AddMultipartPart(bucket s3.BucketID, name string, uploadID s3.UploadID, filename string, partNumber int, contentMD5 [16]byte, contentLength int64, checksum []byte) (string, int64, error)
 	CreateMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID, meta map[string]string, tags s3.TagSet, lock *s3.ObjectLockState, checksum objects.MultipartChecksum) error
 	CompleteMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID, parts []objects.Part, checksum *s3.ObjectChecksum, preconditions s3.ObjectPreconditions) (string, objects.OrphanedFile, []objects.Part, error)
+	GetPart(bucket s3.BucketID, name string, uploadID s3.UploadID, partNumber int) (*objects.MultipartPart, error)
 	HasMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID) (hasParts bool, err error)
 	ListMultipartUploads(bucket s3.BucketID, prefix s3.Prefix, page s3.ListMultipartUploadsPage) (*s3.ListMultipartUploadsResult, error)
 	ListParts(bucket s3.BucketID, name string, uploadID s3.UploadID, partNumberMarker int, maxParts int64) (*s3.ListPartsResult, error)
 	MultipartParts(bucket s3.BucketID, name string, uploadID s3.UploadID) (objects.MultipartChecksum, []objects.Part, error)
+	MultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID) (*objects.MultipartUpload, error)
 	MultipartUploadChecksum(bucket s3.BucketID, name string, uploadID s3.UploadID) (objects.MultipartChecksum, error)
 	UploadStats() (s3.UploadStats, error)
 
@@ -828,7 +830,7 @@ func (s *Sia) deleteOrphanedUploads() (int, error) { //nolint:revive
 		if _, ok := lookup[entry.Name()]; !ok {
 			path := filepath.Join(s.uploadDir(), entry.Name())
 			s.logger.Warn("removing orphaned upload", zap.String("path", path))
-			if err := s.removeUpload(path); err != nil {
+			if _, err := s.removeUpload(path, 0); err != nil {
 				s.logger.Error("failed to remove orphaned upload", zap.String("path", path), zap.Error(err))
 				continue
 			}

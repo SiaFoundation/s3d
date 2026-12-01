@@ -573,6 +573,19 @@ func (t *S3Tester) ListParts(ctx context.Context, bucket, object, uploadID strin
 	return t.client.ListParts(ctx, input)
 }
 
+// GetPart reads a part of a multipart upload, asking for its checksum.
+func (t *S3Tester) GetPart(ctx context.Context, bucket, object, uploadID string, partNumber int32, rnge *s3.ObjectRangeRequest) (*service.GetPartOutput, error) {
+	input := &service.GetPartInput{
+		Bucket:       aws.String(bucket),
+		Key:          aws.String(object),
+		UploadId:     aws.String(uploadID),
+		PartNumber:   aws.Int32(partNumber),
+		Range:        rangeHeader(rnge),
+		ChecksumMode: types.ChecksumModeEnabled,
+	}
+	return t.client.GetPart(ctx, input)
+}
+
 // CompleteMultipartUpload is a convenience wrapper around the AWS SDK's
 // CompleteMultipartUpload API.
 func (t *S3Tester) CompleteMultipartUpload(ctx context.Context, bucket, object, uploadID string, parts []types.CompletedPart) (*service.CompleteMultipartUploadOutput, error) {

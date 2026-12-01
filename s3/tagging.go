@@ -477,6 +477,7 @@ func isMissingOrDeleteMarker(err error) bool {
 //
 // https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html
 var existingTagActions = map[string]struct{}{
+	actionGetIncompleteUpload:        {},
 	actionGetObject:                  {},
 	actionGetObjectVersion:           {},
 	actionGetObjectAttributes:        {},
