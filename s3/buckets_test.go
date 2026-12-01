@@ -227,7 +227,6 @@ func TestHeadBucketRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// named here, unlike the empty LocationConstraint
 	resp, err := s3Tester.Client().HeadBucket(t.Context(), &service.HeadBucketInput{
 		Bucket: aws.String(bucket),
 	})
