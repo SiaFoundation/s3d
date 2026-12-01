@@ -238,21 +238,18 @@ func TestHeadBucketRegion(t *testing.T) {
 		t.Fatal("unexpected", aws.ToString(resp.BucketRegion))
 	}
 
-	assertRefused := func(tester *testutil.S3Tester, bucket string, status int, region string) {
+	assertRefused := func(tester *testutil.S3Tester, bucket string, want s3errs.Error, region string) {
 		t.Helper()
-		_, err := tester.Client().HeadBucket(t.Context(), &service.HeadBucketInput{
-			Bucket: aws.String(bucket),
-		})
+		err := tester.HeadBucket(t.Context(), bucket)
+		testutil.AssertS3StatusCode(t, want, err)
 		var re *awshttp.ResponseError
 		if !errors.As(err, &re) {
 			t.Fatal("expected a response error, got", err)
-		}
-		got := re.Response.Header.Get(s3.HeaderBucketRegion)
-		if re.HTTPStatusCode() != status || got != region {
-			t.Fatal("unexpected", re.HTTPStatusCode(), got)
+		} else if got := re.Response.Header.Get(s3.HeaderBucketRegion); got != region {
+			t.Fatal("unexpected", got)
 		}
 	}
-	assertRefused(s3Tester.ChangeAccessKey(t, "foo", "bar"), bucket, http.StatusForbidden, s3.DefaultRegion)
-	assertRefused(s3Tester.Anonymous(), bucket, http.StatusForbidden, s3.DefaultRegion)
-	assertRefused(s3Tester, "missing", http.StatusNotFound, "")
+	assertRefused(s3Tester.ChangeAccessKey(t, "foo", "bar"), bucket, s3errs.ErrAccessDenied, s3.DefaultRegion)
+	assertRefused(s3Tester.Anonymous(), bucket, s3errs.ErrAccessDenied, s3.DefaultRegion)
+	assertRefused(s3Tester, "missing", s3errs.ErrNoSuchBucket, "")
 }
