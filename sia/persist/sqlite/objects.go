@@ -407,19 +407,24 @@ func (s *Store) ObjectAttributes(bucket s3.BucketID, name string, version s3.Ver
 	return &attrs, nil
 }
 
-func attachSiaObject(tx *txn, obj *objects.Object, objectID sql.Null[sqlHash256]) error {
+func attachSiaObject(tx *txn, obj *objects.Object, objectID sql.Null[sqlHash256]) (err error) {
+	obj.SiaObject, err = loadSiaObject(tx, objectID)
+	return err
+}
+
+// loadSiaObject returns the referenced sia object, nil for a null reference.
+func loadSiaObject(tx *txn, objectID sql.Null[sqlHash256]) (*objects.SiaObject, error) {
 	if !objectID.Valid {
-		return nil
+		return nil, nil
 	}
 	sealed, err := siaObject(tx, types.Hash256(objectID.V))
 	if err != nil {
-		return fmt.Errorf("failed to load sia object %v: %w", types.Hash256(objectID.V), err)
+		return nil, fmt.Errorf("failed to load sia object %v: %w", types.Hash256(objectID.V), err)
 	}
-	obj.SiaObject = &objects.SiaObject{
+	return &objects.SiaObject{
 		ID:     types.Hash256(objectID.V),
 		Sealed: sealed,
-	}
-	return nil
+	}, nil
 }
 
 // PutObject stores the object and returns the wire-encoded version ID to

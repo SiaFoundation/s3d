@@ -141,6 +141,42 @@ type Part struct {
 	Checksum []byte
 }
 
+// MultipartUpload is the upload a multipart upload ID addresses, or the version
+// it completed into.
+type MultipartUpload struct {
+	// Completed reports whether the upload completed into a version.
+	Completed bool
+
+	// VersioningEnabled reports whether bucket versioning was enabled when the
+	// upload was initiated.
+	VersioningEnabled bool
+
+	// Versioned and VersionID describe the completed version as on [Object].
+	Versioned bool
+	VersionID string
+
+	// Tags are the version's tags, or the upload's while it is active.
+	Tags s3.TagSet
+
+	// Directory is the upload directory holding the part files, nil once the
+	// completed version is pinned.
+	Directory *string
+	SiaObject *SiaObject
+
+	// ChecksumAlgorithm is the upload's additional checksum algorithm, empty
+	// when it has none.
+	ChecksumAlgorithm s3.ChecksumAlgorithm
+}
+
+// MultipartPart is a part of a [MultipartUpload], addressed by its number.
+type MultipartPart struct {
+	MultipartUpload
+	Part
+
+	// Offset is the part's position in the completed version.
+	Offset int64
+}
+
 // UnpinnedObject identifies a Sia object that has been uploaded but not yet
 // pinned, along with the deadline before which it must be pinned.
 type UnpinnedObject struct {

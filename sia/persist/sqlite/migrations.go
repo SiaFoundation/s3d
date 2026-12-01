@@ -647,4 +647,12 @@ CREATE INDEX objects_delete_marker_updated_at_idx ON objects(bucket_id, updated_
 ) WITHOUT ROWID;`)
 		return err
 	},
+	func(tx *txn, _ *zap.Logger) error {
+		_, err := tx.Exec(`
+ALTER TABLE multipart_uploads ADD COLUMN versioning_enabled INTEGER CHECK (versioning_enabled IN (FALSE, TRUE));
+ALTER TABLE objects ADD COLUMN upload_id BLOB;
+ALTER TABLE objects ADD COLUMN upload_versioning_enabled INTEGER CHECK (upload_versioning_enabled IN (FALSE, TRUE)) CHECK ((upload_id IS NULL) = (upload_versioning_enabled IS NULL));
+CREATE UNIQUE INDEX objects_upload_id_idx ON objects(upload_id) WHERE upload_id IS NOT NULL;`)
+		return err
+	},
 }

@@ -101,6 +101,8 @@ CREATE TABLE objects (
     object_lock_retain_until INTEGER CHECK ((object_lock_mode = '' AND object_lock_retain_until IS NULL) OR (object_lock_mode != '' AND object_lock_retain_until IS NOT NULL)), -- unix milliseconds
     object_lock_legal_hold TEXT NOT NULL DEFAULT '' CHECK (object_lock_legal_hold IN ('', 'ON', 'OFF')), -- '' means never set
     noncurrent_at INTEGER, -- set when a version stops being current, which is when its successor was written
+    upload_id BLOB, -- the multipart upload the version completed from, set only when GetPart may address its parts
+    upload_versioning_enabled INTEGER CHECK (upload_versioning_enabled IN (FALSE, TRUE)) CHECK ((upload_id IS NULL) = (upload_versioning_enabled IS NULL)), -- bucket versioning when that upload was initiated
     -- non-empty objects must have a filename, a sia_object_id, or both (between uploading and pinning)
     CHECK ((size = 0 AND filename IS NULL AND sia_object_id IS NULL) OR (size > 0 AND (filename IS NOT NULL OR sia_object_id IS NOT NULL))),
     CHECK (is_delete_marker IN (FALSE, TRUE)),
@@ -114,6 +116,7 @@ CREATE INDEX objects_bucket_name_seq_idx ON objects(bucket_id, name, seq DESC);
 CREATE UNIQUE INDEX objects_is_latest_idx ON objects(bucket_id, name) WHERE is_latest = TRUE;
 CREATE INDEX objects_noncurrent_at_idx ON objects(bucket_id, noncurrent_at) WHERE is_latest = FALSE;
 CREATE INDEX objects_delete_marker_updated_at_idx ON objects(bucket_id, updated_at) WHERE is_latest = TRUE AND is_delete_marker = TRUE;
+CREATE UNIQUE INDEX objects_upload_id_idx ON objects(upload_id) WHERE upload_id IS NOT NULL;
 
 CREATE TABLE unpinned_objects (
     sia_object_id BLOB PRIMARY KEY,
@@ -133,6 +136,7 @@ CREATE TABLE multipart_uploads (
     object_lock_legal_hold TEXT NOT NULL DEFAULT '' CHECK (object_lock_legal_hold IN ('', 'ON', 'OFF')),
     checksum_algorithm TEXT NOT NULL DEFAULT '' CHECK (checksum_algorithm IN ('', 'CRC32', 'CRC32C', 'CRC64NVME', 'SHA1', 'SHA256')),
     checksum_type TEXT NOT NULL DEFAULT '' CHECK (checksum_type IN ('', 'COMPOSITE', 'FULL_OBJECT')) CHECK ((checksum_algorithm = '') = (checksum_type = '')),
+    versioning_enabled INTEGER CHECK (versioning_enabled IN (FALSE, TRUE)), -- bucket versioning at initiation, NULL for an upload initiated before GetPart
     FOREIGN KEY (bucket_id) REFERENCES buckets(id)
 );
 CREATE INDEX multipart_uploads_bucket_id_name_idx ON multipart_uploads(bucket_id, name);
