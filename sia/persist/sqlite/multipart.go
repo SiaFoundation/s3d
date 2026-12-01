@@ -22,7 +22,7 @@ func (s *Store) CreateMultipartUpload(bucket s3.BucketID, name string, uploadID 
 	}
 
 	return s.transaction(func(tx *txn) error {
-		bid, err := existingBucketID(tx, bucket)
+		bid, status, err := bucketIDAndVersioning(tx, bucket)
 		if err != nil {
 			return err
 		}
@@ -38,9 +38,9 @@ func (s *Store) CreateMultipartUpload(bucket s3.BucketID, name string, uploadID 
 		stored := objectLockColumns(lock)
 
 		if _, err := tx.Exec(`
-				INSERT INTO multipart_uploads (upload_id, bucket_id, name, metadata, created_at, object_lock_mode, object_lock_retain_until, object_lock_legal_hold, checksum_algorithm, checksum_type)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			`, sqlUploadID(uploadID), bid, name, sqlMetaJSON(meta), sqlTime(time.Now()), stored.Mode, stored.RetainUntil, stored.LegalHold, string(checksum.Algorithm), string(checksum.Type)); err != nil {
+				INSERT INTO multipart_uploads (upload_id, bucket_id, name, metadata, created_at, object_lock_mode, object_lock_retain_until, object_lock_legal_hold, checksum_algorithm, checksum_type, versioning_enabled)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			`, sqlUploadID(uploadID), bid, name, sqlMetaJSON(meta), sqlTime(time.Now()), stored.Mode, stored.RetainUntil, stored.LegalHold, string(checksum.Algorithm), string(checksum.Type), status == s3.VersioningStatusEnabled); err != nil {
 			return fmt.Errorf("failed to insert multipart upload: %w", err)
 		}
 		if err := insertTags(tx, `INSERT INTO multipart_upload_tags (upload_id, position, tag_key, tag_value) VALUES ($1, $2, $3, $4)`,
@@ -93,7 +93,9 @@ func (s *Store) CompleteMultipartUpload(bucket s3.BucketID, name string, uploadI
 		}
 		md5Hash := md5.New()
 		var contentLength int64
+		consecutive := true
 		for i, part := range parts {
+			consecutive = consecutive && part.PartNumber == i+1
 			row, ok := rows[part.PartNumber]
 			if !ok {
 				return s3errs.ErrInvalidPart
@@ -119,8 +121,9 @@ func (s *Store) CompleteMultipartUpload(bucket s3.BucketID, name string, uploadI
 
 		var meta map[string]string
 		var stored objectLock
-		if err := tx.QueryRow(`SELECT metadata, object_lock_mode, object_lock_retain_until, object_lock_legal_hold FROM multipart_uploads WHERE upload_id = $1`,
-			sqlUploadID(uploadID)).Scan((*sqlMetaJSON)(&meta), &stored.Mode, &stored.RetainUntil, &stored.LegalHold); err != nil {
+		var versioningEnabled sql.NullBool
+		if err := tx.QueryRow(`SELECT metadata, object_lock_mode, object_lock_retain_until, object_lock_legal_hold, versioning_enabled FROM multipart_uploads WHERE upload_id = $1`,
+			sqlUploadID(uploadID)).Scan((*sqlMetaJSON)(&meta), &stored.Mode, &stored.RetainUntil, &stored.LegalHold, &versioningEnabled); err != nil {
 			return err
 		}
 		tags, err := queryTags(tx, `SELECT tag_key, tag_value FROM multipart_upload_tags WHERE upload_id = $1 ORDER BY position`, sqlUploadID(uploadID))
@@ -138,6 +141,15 @@ func (s *Store) CompleteMultipartUpload(bucket s3.BucketID, name string, uploadI
 		res, err := putObject(tx, bid, name, status, contentMD5, meta, tags, contentLength, int32(len(parts)), &filename, nil, lock)
 		if err != nil {
 			return err
+		}
+
+		// an upload initiated before the column existed or completed with a
+		// gap in its part numbers is not addressable by GetPart
+		if versioningEnabled.Valid && consecutive {
+			if _, err := tx.Exec(`UPDATE objects SET upload_id = $1, upload_versioning_enabled = $2 WHERE bucket_id = $3 AND name = $4 AND version_id = $5`,
+				sqlUploadID(uploadID), versioningEnabled.Bool, bid, name, res.dbVersionID); err != nil {
+				return err
+			}
 		}
 
 		insertPart, err := tx.Prepare(`
@@ -267,6 +279,99 @@ func (s *Store) AddMultipartPart(bucket s3.BucketID, name string, uploadID s3.Up
 		return "", 0, err
 	}
 	return prev, size, nil
+}
+
+// MultipartUpload returns the upload a multipart upload ID addresses, or the
+// version it completed into.
+func (s *Store) MultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID) (*objects.MultipartUpload, error) {
+	var upload objects.MultipartUpload
+	err := s.readTransaction(func(tx *txn) error {
+		upload = objects.MultipartUpload{} // reset per attempt
+		bid, status, err := bucketIDAndVersioning(tx, bucket)
+		if err != nil {
+			return err
+		}
+		return resolveUpload(tx, &upload, bid, name, uploadID, status)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &upload, nil
+}
+
+// GetPart returns the part a multipart upload ID and part number address, from
+// the active upload or from the version it completed into.
+func (s *Store) GetPart(bucket s3.BucketID, name string, uploadID s3.UploadID, partNumber int) (*objects.MultipartPart, error) {
+	var part objects.MultipartPart
+	err := s.readTransaction(func(tx *txn) error {
+		part = objects.MultipartPart{} // reset per attempt
+		bid, status, err := bucketIDAndVersioning(tx, bucket)
+		if err != nil {
+			return err
+		} else if err := resolveUpload(tx, &part.MultipartUpload, bid, name, uploadID, status); err != nil {
+			return err
+		}
+
+		if part.Completed {
+			err = tx.QueryRow(`SELECT part_number, filename, content_md5, content_length, offset, checksum FROM object_parts WHERE bucket_id = $1 AND name = $2 AND version_id = $3 AND part_number = $4`,
+				bid, name, part.VersionID, partNumber).Scan(&part.PartNumber, &part.Filename, (*sqlMD5)(&part.ContentMD5), &part.Size, &part.Offset, &part.Checksum)
+		} else {
+			err = tx.QueryRow(`SELECT part_number, filename, content_md5, content_length, checksum FROM multipart_parts WHERE upload_id = $1 AND part_number = $2`,
+				sqlUploadID(uploadID), partNumber).Scan(&part.PartNumber, &part.Filename, (*sqlMD5)(&part.ContentMD5), &part.Size, &part.Checksum)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return s3errs.ErrNoSuchPart
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &part, nil
+}
+
+// resolveUpload fills upload from the active multipart upload the ID addresses,
+// or from the version it completed into.
+func resolveUpload(tx *txn, upload *objects.MultipartUpload, bid int64, name string, uploadID s3.UploadID, status string) error {
+	var enabled sql.NullBool
+	err := tx.QueryRow(`SELECT versioning_enabled, checksum_algorithm FROM multipart_uploads WHERE upload_id = $1 AND bucket_id = $2 AND name = $3`,
+		sqlUploadID(uploadID), bid, name).Scan(&enabled, &upload.ChecksumAlgorithm)
+	if err == nil {
+		// an upload initiated before the column existed is not addressable
+		if !enabled.Valid {
+			return s3errs.ErrNoSuchUpload
+		}
+		directory := uploadID.String()
+		upload.Directory = &directory
+		upload.VersioningEnabled = enabled.Bool
+		upload.Tags, err = queryTags(tx, `SELECT tag_key, tag_value FROM multipart_upload_tags WHERE upload_id = $1 ORDER BY position`, sqlUploadID(uploadID))
+		return err
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	var meta map[string]string
+	var objectID sql.Null[sqlHash256]
+	err = tx.QueryRow(`SELECT version_id, upload_versioning_enabled, filename, sia_object_id, metadata FROM objects WHERE upload_id = $1 AND bucket_id = $2 AND name = $3`,
+		sqlUploadID(uploadID), bid, name).Scan(&upload.VersionID, &enabled, &upload.Directory, &objectID, (*sqlMetaJSON)(&meta))
+	if errors.Is(err, sql.ErrNoRows) {
+		return s3errs.ErrNoSuchUpload
+	} else if err != nil {
+		return err
+	}
+	upload.Completed = true
+	upload.Versioned = status != ""
+	// the bucket may have been suspended or enabled since, so the read the
+	// upload requires comes from its own initiation state
+	upload.VersioningEnabled = enabled.Bool
+	if checksum := s3.ObjectChecksumFromMeta(meta); checksum != nil {
+		upload.ChecksumAlgorithm = checksum.Algorithm
+	}
+	if upload.Tags, err = objectTags(tx, bid, name, upload.VersionID); err != nil {
+		return err
+	}
+	upload.SiaObject, err = loadSiaObject(tx, objectID)
+	return err
 }
 
 // HasMultipartUpload checks if a multipart upload exists and reports whether
