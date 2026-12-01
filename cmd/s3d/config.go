@@ -352,7 +352,7 @@ func setDataDirectory() {
 	checkFatalError("failed to get absolute path of data directory", err)
 
 	if os.Getenv(dataDirEnvVar) != "" {
-		fmt.Println(ansiStyle("33", "The data directory is set to "+dir+" by "+dataDirEnvVar+"."))
+		fmt.Println(ansiStyle("33", "The data directory is set to "+dir+" by "+dataDirEnvVar+" and will be saved to the config file."))
 		fmt.Println(ansiStyle("33", "A directory in the config file is ignored while that variable is set."))
 		return
 	}
