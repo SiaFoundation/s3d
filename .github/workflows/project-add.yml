@@ -12,5 +12,5 @@ permissions: {} # the shared workflow authenticates with PAT_ADD_TO_PROJECT
 
 jobs:
   add-to-project:
-    uses: SiaFoundation/workflows/.github/workflows/project-add.yml@95130e8c532eb275d3e359b4c4ae97083ae96c8f # master
+    uses: SiaFoundation/workflows/.github/workflows/project-add.yml@9e13e8078701c7c8cbfe20f2029275b5f447917e # master
     secrets: inherit
