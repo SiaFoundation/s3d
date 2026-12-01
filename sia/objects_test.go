@@ -2197,10 +2197,11 @@ func TestGetObjectReplacedMidRead(t *testing.T) {
 			}
 
 			// the metadata must describe the bytes, and the replacement wins
+			sum := md5.Sum(body)
 			if obj.Size != int64(len(body)) {
 				t.Fatal("content length mismatch", obj.Size, len(body))
-			} else if obj.ContentMD5 != md5.Sum(body) {
-				t.Fatal("etag mismatch", obj.ContentMD5, md5.Sum(body))
+			} else if obj.ContentMD5 != sum {
+				t.Fatal("etag mismatch", obj.ContentMD5, sum)
 			} else if !bytes.Equal(body, second) {
 				t.Fatal("expected the replacement body", len(body))
 			}
