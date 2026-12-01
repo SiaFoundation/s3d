@@ -66,6 +66,10 @@ func writeErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
 		// a 405 has to say which methods are accepted
 		keep = append(keep, "Allow")
 	}
+	if s3Err.HTTPStatus == http.StatusForbidden {
+		// a refused HeadBucket still names the region, a missing bucket has none
+		keep = append(keep, HeaderBucketRegion)
+	}
 
 	// clear any headers that may have been set before the error was detected
 	// (e.g. conditional GET sets ETag and metadata before checking If-Match)

@@ -9,6 +9,9 @@ import (
 	"go.uber.org/zap"
 )
 
+// HeaderBucketRegion names the bucket's region on a HeadBucket response.
+const HeaderBucketRegion = "X-Amz-Bucket-Region"
+
 var unsupportedBucketSubresources = map[string]struct{}{
 	"abac":                {},
 	"acl":                 {},
@@ -64,7 +67,7 @@ func (s *s3) routeBucket(r *http.Request) (operation, error) {
 		}
 		return operation{action: actionListBucket, serve: s.listObjectsV1}, nil
 	case http.MethodHead:
-		return operation{action: actionListBucket, serve: s.headBucket}, nil
+		return operation{action: actionListBucket, reportsRegion: true, serve: s.headBucket}, nil
 	case http.MethodPut:
 		return operation{action: actionCreateBucket, serve: s.createBucket}, nil
 	case http.MethodDelete:
@@ -83,6 +86,14 @@ func (s *s3) routeBucket(r *http.Request) (operation, error) {
 // either explicitly or because no region was configured.
 func (s *s3) isDefaultRegion() bool {
 	return s.region == "" || s.region == DefaultRegion
+}
+
+// bucketRegion returns the region every bucket is in.
+func (s *s3) bucketRegion() string {
+	if s.region == "" {
+		return DefaultRegion
+	}
+	return s.region
 }
 
 // getBucketLocation handles GET Bucket location requests.
@@ -163,11 +174,6 @@ func (s *s3) deleteBucket(w http.ResponseWriter, r *http.Request, access *bucket
 // https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html
 func (s *s3) headBucket(w http.ResponseWriter, r *http.Request, access *bucketAccess) error {
 	s.logger.Debug("heading bucket", zap.String("bucket", access.bucket))
-	region := s.region
-	if region == "" {
-		region = DefaultRegion
-	}
-	w.Header().Set("x-amz-bucket-region", region)
 	return nil
 }
 
