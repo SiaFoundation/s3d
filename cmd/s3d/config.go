@@ -173,6 +173,70 @@ func configPath() string {
 	}
 }
 
+func copyRestoreConfig(src, dir string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return err
+	} else if len(doc.Content) == 0 {
+		return errors.New("empty config file")
+	}
+	fields := doc.Content[0]
+	if fields.ShortTag() == "!!null" {
+		*fields = yaml.Node{Kind: yaml.MappingNode}
+	} else if fields.Kind != yaml.MappingNode {
+		return errors.New("expected a YAML mapping in the config file")
+	}
+
+	var directory *yaml.Node
+	for i := 0; i < len(fields.Content); i += 2 {
+		key := fields.Content[i]
+		if key.Kind == yaml.AliasNode {
+			key = key.Alias
+		}
+		if key.Value == "directory" {
+			directory = fields.Content[i+1]
+			break
+		}
+	}
+	if directory == nil {
+		directory = new(yaml.Node)
+		fields.Content = append(fields.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "directory"}, directory)
+	} else if directory.Anchor != "" {
+		expandConfigAliases(fields, directory)
+	}
+	directory.SetString(dir)
+	data, err = yaml.Marshal(&doc)
+	if err != nil {
+		return err
+	}
+
+	dst := filepath.Join(dir, "s3d.yml")
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(dst))
+	}
+	return syncDir(dir)
+}
+
+func expandConfigAliases(node, target *yaml.Node) {
+	for _, child := range node.Content {
+		if child.Kind == yaml.AliasNode && child.Alias == target {
+			*child = *target
+			child.Anchor = ""
+		} else {
+			expandConfigAliases(child, target)
+		}
+	}
+}
+
 func humanList(s []string, sep string) string {
 	if len(s) == 0 {
 		return ""

@@ -2,4 +2,4 @@
 default: patch
 ---
 
-# Clarify how to start s3d with a restored snapshot
+# Offer to copy the config file when restoring a snapshot

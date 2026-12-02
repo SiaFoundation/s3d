@@ -53,7 +53,7 @@ objects it was withholding can be unpinned.
 Snapshots are addressed by their Sia object ID, printed when a snapshot is
 created and by 'snapshots list'.`
 
-	snapshotsRestoreUsage = `Usage: s3d snapshots restore [--out <dir>] [<sia object id>]
+	snapshotsRestoreUsage = `Usage: s3d snapshots restore [--out <directory> [<sia-object-id>]]
 
 Restore a database from a snapshot stored on Sia into a new data directory.
 
@@ -62,13 +62,11 @@ phrase when this machine has no app key, lists the snapshots stored on the
 network and asks which one to restore and where to put it. Listing enumerates
 every object in the account, so it takes longer the more you have stored.
 
-Given a Sia object ID the snapshot is fetched in a single request and written
-to the --out directory, without enumerating and, on a machine that already
-holds an authorized app key, without prompting. The object ID is printed when a
-snapshot is created and by 'snapshots list'.
+Supply a Sia object ID and --out to fetch the snapshot directly. The object ID
+is printed when a snapshot is created and by 'snapshots list'.
 
-Choose an empty folder or a path for a new folder. After saving the snapshot,
-s3d prints how to use the restored database on every restart.`
+Choose an empty folder or a path for a new folder. If s3d finds an existing
+config file, it offers to copy it into that folder.`
 
 	snapshotsScheduleUsage = `Usage: s3d snapshots schedule [command]
 
@@ -239,45 +237,15 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 	checkFatalError("failed to sync the destination", syncDir(destDir))
 
 	fmt.Printf("Saved the %s snapshot with %d objects to %s.\n", snap.Metadata.CreatedAt.Format(time.RFC3339), snap.Metadata.ObjectCount, strconv.Quote(dbPath))
-	if runtime.GOOS == "windows" {
-		fmt.Println("Run these commands in PowerShell.")
-	}
-	fmt.Println()
-
-	dir := os.Getenv(dataDirEnvVar)
-	assignments := []string{dataDirEnvVar + "=" + destDir}
-	if oldConfig, err := filepath.Abs(filepath.Join(dir, "s3d.yml")); dir != "" && err == nil && configFile == oldConfig && os.Getenv(configFileEnvVar) == "" {
-		assignments = append(assignments, configFileEnvVar+"="+configFile)
-	}
-
-	if configFile == "" {
-		fmt.Println("Create a config file and set an admin password.")
-		printEnvCommand("s3d config", assignments...)
-		fmt.Println()
-		if dir == "" {
-			fmt.Println("Then run 's3d' and check the database path in the startup log.")
-			return
-		}
-		fmt.Println("Then set this environment variable where you start s3d and start it as usual.")
-		printEnvCommand("", assignments...)
+	destConfig := filepath.Join(destDir, "s3d.yml")
+	if configFile != "" && promptYesNo(fmt.Sprintf("Copy %q to %q?", configFile, destConfig)) {
+		checkFatalError("failed to copy the config file", copyRestoreConfig(configFile, destDir))
 	} else {
-		fmt.Println("To try it, stop s3d and start it once on the restored database.")
-		printEnvCommand("s3d", assignments...)
-		fmt.Println()
-		if dir == "" {
-			fmt.Printf("To keep it, set the data folder in the config file %s and start s3d as usual.\n", strconv.Quote(configFile))
-			fmt.Printf("  directory: %s\n", strconv.Quote(destDir))
-		} else {
-			noun := "this environment variable"
-			if len(assignments) > 1 {
-				noun = "these environment variables"
-			}
-			fmt.Printf("To keep it, set %s where you start s3d and start it as usual.\n", noun)
-			printEnvCommand("", assignments...)
-		}
+		fmt.Printf("To create a config file, run 's3d config' with %s set to %q and %s set to %q.\n", configFileEnvVar, destConfig, dataDirEnvVar, destDir)
 	}
-	fmt.Println()
-	fmt.Println("Check the database path in the startup log.")
+	warnRestoreEnv(destDir, configFileEnvVar, destConfig)
+	warnRestoreEnv(destDir, dataDirEnvVar, destDir)
+	fmt.Printf("Stop the original instance before starting s3d from %q.\n", destDir)
 }
 
 func runSnapshotsSchedule(ctx context.Context, cmd *flag.FlagSet) {
@@ -466,28 +434,24 @@ func scheduledMark(scheduled bool) string {
 	return ""
 }
 
-// printEnvCommand prints NAME=value assignments, followed by cmd when it is not empty, in the form of the shell of
-// the running OS.
-func printEnvCommand(cmd string, assignments ...string) {
-	quoted := make([]string, 0, len(assignments))
-	for _, a := range assignments {
-		name, value, _ := strings.Cut(a, "=")
-		if runtime.GOOS == "windows" {
-			quoted = append(quoted, fmt.Sprintf("$env:%s = '%s'", name, strings.ReplaceAll(value, "'", "''")))
-		} else {
-			quoted = append(quoted, fmt.Sprintf("%s='%s'", name, strings.ReplaceAll(value, "'", "'\"'\"'")))
-		}
-	}
-	if cmd != "" && runtime.GOOS != "windows" {
-		fmt.Printf("  %s %s\n", strings.Join(quoted, " "), cmd)
+func warnRestoreEnv(dir, name, want string) {
+	value := os.Getenv(name)
+	if value == "" {
 		return
 	}
-	for _, q := range quoted {
-		fmt.Println("  " + q)
+	path := value
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
 	}
-	if cmd != "" {
-		fmt.Println("  " + cmd)
+	if rel, err := filepath.Rel(want, path); err == nil && rel == "." {
+		return
 	}
+	current, err := os.Stat(path)
+	target, targetErr := os.Stat(want)
+	if err == nil && targetErr == nil && os.SameFile(current, target) {
+		return
+	}
+	fmt.Println(ansiStyle("33", fmt.Sprintf("%s is set to %q. Set it to %q before starting s3d from the restored directory.", name, value, want)))
 }
 
 func printSnapshotSchedule(sched s3.SnapshotSchedule) {

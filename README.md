@@ -269,112 +269,95 @@ s3d snapshots delete 0d4f2c9a1b7e3568af0c21d9e4b85730c6a91f42db38e7051c9a6b24f80
 
 ### Restoring
 
-s3d needs a config file, `s3d.yml`, for server settings such as the admin
-password, and a database, `s3d.db`, for buckets, object metadata, and S3
-credentials. A snapshot restores the database. Reuse your config file or
-create one if you are restoring to a fresh install.
+A restore downloads `s3d.db` from Sia into a new or empty directory. It
+recovers buckets, object metadata, users, access keys and bucket policies as
+they were when s3d took the snapshot. It leaves out later writes, objects
+that were still buffered on disk, and unfinished multipart uploads.
 
-The snapshot reflects the database at the time it was taken. It excludes
-later writes, uploads still buffered on disk, and unfinished multipart uploads.
+If the local app key is missing or has been revoked, s3d asks for the indexer
+URL and the recovery phrase for the account that owns the snapshot. Open the
+URL that s3d prints and approve the connection to continue.
 
-The restored database also brings back the users, access keys and bucket
-policies of that time. A key you deleted or a bucket policy you removed after
-the snapshot is active again, so revoke it again after switching.
+After the download, s3d offers to copy your existing config if it finds one.
+The new `s3d.yml` points to the restored database. You can edit it before
+starting s3d.
 
-Stop the original instance before starting s3d on the restored database.
-If you want to inspect it first, pause applications that write to it.
-s3d still runs background jobs, which can change data on Sia.
+> [!NOTE]
+> Stop the original instance before starting s3d on the restored database.
+> Both instances use the same Sia app key, and their background jobs can
+> unpin each other's data. Pause applications that write to s3d while you
+> inspect the restore.
 
-Restore uses the local app key. If the key is missing or no longer
-authorized, s3d asks for the indexer URL and the recovery phrase of the
-account that holds the snapshots.
-
-#### Running s3d directly
-
-Run the restore command and choose a snapshot and an empty or new folder when
-prompted. The list shows the newest snapshot first.
+#### Running s3d directly, without Docker
 
 ```sh
-s3d snapshots restore
+s3d snapshots restore [--out <directory> [<sia-object-id>]]
 ```
 
-If you know the snapshot's Sia object ID, you can skip the listing by
-supplying both the destination and the ID.
+`s3d snapshots restore` lists the snapshots on Sia by date, newest first.
+Enter a snapshot number, then the directory where s3d should save the database.
+If you know the Sia object ID, pass it with `--out <directory>` to download
+that snapshot directly.
 
-```sh
-s3d snapshots restore --out /srv/s3d-restored 0d4f2c9a1b7e3568af0c21d9e4b85730c6a91f42db38e7051c9a6b24f80d3e17
-```
+Change into the restored directory and apply any `S3D_CONFIG_FILE` and
+`S3D_DATA_DIR` settings printed by restore. If there is no `s3d.yml` in
+that directory, run `s3d config` to create it and set an admin password.
+Then run `s3d`.
 
-If s3d finds no config file, run the `s3d config` command it prints. The
-wizard asks for an admin password and saves the restored folder as `directory`.
-
-**Inspect before switching.** If s3d found an existing config file, run the
-startup command printed by restore. It sets `S3D_DATA_DIR` to the restored
-folder. On Windows, use a separate PowerShell window.
-Check the `database` path in the `server started` log, then list your
-buckets and download a known object with your S3 client.
-Press Ctrl+C to stop s3d and close the PowerShell window if you used one.
-To return to the original database, start s3d as usual.
-
-**Switch permanently.** If you use `S3D_DATA_DIR`, set it to the restored
-folder where you start s3d. If restore also prints `S3D_CONFIG_FILE`, set
-it to the path shown to keep using the config in the old data folder.
-If you use an existing config file with `S3D_DATA_DIR` unset, change
-`directory` in that file to the restored folder. Start s3d as usual and
-check the `database` path in the `server started` log.
-
-Scheduled snapshots are disabled in restored databases. If you used them
-before, [reconfigure your schedule and retention settings](#scheduling)
-after switching permanently.
+If you normally run s3d as a service, give the service the same working
+directory and environment to keep using the restored database. To switch
+back after inspecting it, press Ctrl+C and start s3d with its original
+working directory and environment.
 
 #### Running s3d with Docker Compose
 
-In the [Compose setup above](#docker), `/data` is the folder inside the
-container where s3d keeps its files. Compose preserves it when the container
-is replaced. By default, the config is `/data/s3d.yml` and the database is
-`/data/s3d.db`. The command below saves the restored database in a separate
-folder, `/data/restored`, so you can keep both databases.
-
-Run this from the folder containing `docker-compose.yml` and choose a snapshot
-when prompted. The destination must be empty or new.
+From the directory containing `docker-compose.yml`, restore the snapshot
+into the [Compose volume](#docker). This example keeps the original database
+at `/data/s3d.db` and writes the restored copy to `/data/restored/s3d.db`.
 
 ```sh
-docker compose run --rm s3d snapshots restore --out /data/restored
+docker compose run --rm s3d snapshots restore --out /data/restored [<sia-object-id>]
 ```
 
-**Inspect before switching.** If you already have a config file, run these
-commands to use the restored database for one run.
+If you need a new config, run the wizard with the restored paths.
+
+```sh
+docker compose run --rm \
+  -e S3D_CONFIG_FILE=/data/restored/s3d.yml -e S3D_DATA_DIR=/data/restored s3d config
+```
+
+To inspect the restored database, stop the service and run s3d with the
+restored config and data directory.
 
 ```sh
 docker compose stop s3d
-docker compose run --rm --service-ports -e S3D_DATA_DIR=/data/restored s3d
+docker compose run --rm --service-ports \
+  -e S3D_CONFIG_FILE=/data/restored/s3d.yml -e S3D_DATA_DIR=/data/restored s3d
 ```
 
-List your buckets and download a known object with your S3 client. Press
-Ctrl+C to stop s3d. To return to the original database, run
-`docker compose up -d` with your existing Compose file.
-
-**Switch permanently.** Open `docker-compose.yml` and add this under the `s3d`
-service. If it already has an `environment` section, add just the
-`S3D_DATA_DIR` line there. s3d will still load its config from `/data/s3d.yml`.
+Press Ctrl+C when you finish. To switch back, run `docker compose up -d`
+with the original Compose file. To keep the restored database, set these
+variables under the `s3d` service in `docker-compose.yml`, then run
+`docker compose up -d`.
 
 ```yaml
 environment:
+  S3D_CONFIG_FILE: /data/restored/s3d.yml
   S3D_DATA_DIR: /data/restored
 ```
 
-If you have no config file, run
-`docker compose run --rm s3d config` to set an admin password. Then run
-`docker compose up -d` to start the service with the saved setting.
+#### Checking the restored database
 
-Run `docker compose logs s3d` and look for `/data/restored/s3d.db` in the
-latest `server started` message.
+Check the `database` path in the `server started` log. With Compose,
+`docker compose logs s3d` should show `/data/restored/s3d.db` after the
+service starts. Use your S3 client to list your buckets and download a
+known object.
 
-Scheduled snapshots are disabled in restored databases. If you used them
-before, [reconfigure your schedule and retention settings](#scheduling)
-after switching permanently. Run the scheduling commands inside the
-container using `docker compose exec s3d s3d snapshots schedule set`
-with your schedule and retention options.
+Access keys and bucket policies removed since the snapshot are active again.
+Reapply those changes before resuming client traffic. Scheduled snapshots
+are disabled in the restored database. If you used them, [set the schedule
+and retention counts](#scheduling) after switching. With Compose, prefix
+the scheduling commands with `docker compose exec s3d`.
 
 ## HTTPS
 
