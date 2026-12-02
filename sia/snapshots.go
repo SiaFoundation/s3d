@@ -16,6 +16,7 @@ import (
 	"go.sia.tech/core/types"
 	"go.sia.tech/indexd/api"
 	"go.sia.tech/indexd/slabs"
+	sdk "go.sia.tech/siastorage"
 	"go.uber.org/zap"
 )
 
@@ -27,6 +28,8 @@ const remoteSnapshotBatchSize = api.MaxLimit
 type RemoteSnapshot struct {
 	ObjectID types.Hash256
 	Metadata objects.SnapshotMetadata
+
+	object *sdk.Object
 }
 
 // ListRemoteSnapshots enumerates every object in the account and returns those
@@ -96,7 +99,7 @@ func FetchRemoteSnapshot(ctx context.Context, sdk SDK, objectID types.Hash256) (
 	} else if err := meta.Validate(); err != nil {
 		return RemoteSnapshot{}, fmt.Errorf("object %v has invalid snapshot metadata: %w", objectID, err)
 	}
-	return RemoteSnapshot{ObjectID: objectID, Metadata: meta}, nil
+	return RemoteSnapshot{ObjectID: objectID, Metadata: meta, object: obj}, nil
 }
 
 // DownloadSnapshot downloads a snapshot's Sia object and writes the
@@ -106,12 +109,15 @@ func DownloadSnapshot(ctx context.Context, sdk SDK, snap RemoteSnapshot, w io.Wr
 		return fmt.Errorf("unsupported snapshot encoding %q", snap.Metadata.Encoding)
 	}
 
-	obj, err := sdk.Object(ctx, snap.ObjectID)
-	if err != nil {
-		return fmt.Errorf("failed to fetch snapshot object: %w", err)
+	if snap.object == nil {
+		var err error
+		snap.object, err = sdk.Object(ctx, snap.ObjectID)
+		if err != nil {
+			return fmt.Errorf("failed to fetch snapshot object: %w", err)
+		}
 	}
 
-	r, err := sdk.Download(ctx, obj, nil)
+	r, err := sdk.Download(ctx, snap.object, nil)
 	if err != nil {
 		return fmt.Errorf("failed to download snapshot object: %w", err)
 	}
