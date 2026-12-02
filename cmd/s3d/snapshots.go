@@ -239,38 +239,45 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 	checkFatalError("failed to sync the destination", syncDir(destDir))
 
 	fmt.Printf("Saved the %s snapshot with %d objects to %s.\n", snap.Metadata.CreatedAt.Format(time.RFC3339), snap.Metadata.ObjectCount, strconv.Quote(dbPath))
+	if runtime.GOOS == "windows" {
+		fmt.Println("Run these commands in PowerShell.")
+	}
 	fmt.Println()
+
+	dir := os.Getenv(dataDirEnvVar)
+	assignments := []string{dataDirEnvVar + "=" + destDir}
+	if oldConfig, err := filepath.Abs(filepath.Join(dir, "s3d.yml")); dir != "" && err == nil && configFile == oldConfig && os.Getenv(configFileEnvVar) == "" {
+		assignments = append(assignments, configFileEnvVar+"="+configFile)
+	}
 
 	if configFile == "" {
 		fmt.Println("Create a config file and set an admin password.")
-		if runtime.GOOS == "windows" {
-			fmt.Println("Run these commands in PowerShell.")
-			fmt.Printf("  $env:%s = '%s'\n", dataDirEnvVar, strings.ReplaceAll(destDir, "'", "''"))
-			fmt.Println("  s3d config")
-		} else {
-			fmt.Printf("  %s='%s' s3d config\n", dataDirEnvVar, strings.ReplaceAll(destDir, "'", "'\"'\"'"))
-		}
+		printEnvCommand("s3d config", assignments...)
 		fmt.Println()
-	}
-
-	dir := os.Getenv(dataDirEnvVar)
-	if dir != "" {
-		fmt.Println("Save this environment variable where you start s3d so it applies on every restart.")
-		fmt.Printf("  %s: %s\n", dataDirEnvVar, strconv.Quote(destDir))
-		if oldConfig, err := filepath.Abs(filepath.Join(dir, "s3d.yml")); err == nil && configFile == oldConfig && os.Getenv(configFileEnvVar) == "" {
-			fmt.Println("Set this too to keep using your existing config file.")
-			fmt.Printf("  %s: %s\n", configFileEnvVar, strconv.Quote(configFile))
+		if dir == "" {
+			fmt.Println("Then run 's3d' and check the database path in the startup log.")
+			return
 		}
-	} else if configFile != "" {
-		fmt.Printf("Set the data folder in the config file %s.\n", strconv.Quote(configFile))
-		fmt.Printf("  directory: %s\n", strconv.Quote(destDir))
-	}
-
-	if configFile == "" && dir == "" {
-		fmt.Println("Then run 's3d' and check the database path in the startup log.")
+		fmt.Println("Then set this environment variable where you start s3d and start it as usual.")
+		printEnvCommand("", assignments...)
 	} else {
-		fmt.Println("Start s3d as usual and check the database path in the startup log.")
+		fmt.Println("To try it, stop s3d and start it once on the restored database.")
+		printEnvCommand("s3d", assignments...)
+		fmt.Println()
+		if dir == "" {
+			fmt.Printf("To keep it, set the data folder in the config file %s and start s3d as usual.\n", strconv.Quote(configFile))
+			fmt.Printf("  directory: %s\n", strconv.Quote(destDir))
+		} else {
+			noun := "this environment variable"
+			if len(assignments) > 1 {
+				noun = "these environment variables"
+			}
+			fmt.Printf("To keep it, set %s where you start s3d and start it as usual.\n", noun)
+			printEnvCommand("", assignments...)
+		}
 	}
+	fmt.Println()
+	fmt.Println("Check the database path in the startup log.")
 }
 
 func runSnapshotsSchedule(ctx context.Context, cmd *flag.FlagSet) {
@@ -457,6 +464,30 @@ func scheduledMark(scheduled bool) string {
 		return "yes"
 	}
 	return ""
+}
+
+// printEnvCommand prints NAME=value assignments, followed by cmd when it is not empty, in the form of the shell of
+// the running OS.
+func printEnvCommand(cmd string, assignments ...string) {
+	quoted := make([]string, 0, len(assignments))
+	for _, a := range assignments {
+		name, value, _ := strings.Cut(a, "=")
+		if runtime.GOOS == "windows" {
+			quoted = append(quoted, fmt.Sprintf("$env:%s = '%s'", name, strings.ReplaceAll(value, "'", "''")))
+		} else {
+			quoted = append(quoted, fmt.Sprintf("%s='%s'", name, strings.ReplaceAll(value, "'", "'\"'\"'")))
+		}
+	}
+	if cmd != "" && runtime.GOOS != "windows" {
+		fmt.Printf("  %s %s\n", strings.Join(quoted, " "), cmd)
+		return
+	}
+	for _, q := range quoted {
+		fmt.Println("  " + q)
+	}
+	if cmd != "" {
+		fmt.Println("  " + cmd)
+	}
 }
 
 func printSnapshotSchedule(sched s3.SnapshotSchedule) {
