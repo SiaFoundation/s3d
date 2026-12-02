@@ -181,34 +181,9 @@ func copyRestoreConfig(src, dir string) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return err
-	} else if len(doc.Content) == 0 {
-		return errors.New("empty config file")
+	} else if err := setConfigDirectory(&doc, dir); err != nil {
+		return err
 	}
-	fields := doc.Content[0]
-	if fields.ShortTag() == "!!null" {
-		*fields = yaml.Node{Kind: yaml.MappingNode}
-	} else if fields.Kind != yaml.MappingNode {
-		return errors.New("expected a YAML mapping in the config file")
-	}
-
-	var directory *yaml.Node
-	for i := 0; i < len(fields.Content); i += 2 {
-		key := fields.Content[i]
-		if key.Kind == yaml.AliasNode {
-			key = key.Alias
-		}
-		if key.Value == "directory" {
-			directory = fields.Content[i+1]
-			break
-		}
-	}
-	if directory == nil {
-		directory = new(yaml.Node)
-		fields.Content = append(fields.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "directory"}, directory)
-	} else if directory.Anchor != "" {
-		expandConfigAliases(fields, directory)
-	}
-	directory.SetString(dir)
 	data, err = yaml.Marshal(&doc)
 	if err != nil {
 		return err
@@ -226,14 +201,51 @@ func copyRestoreConfig(src, dir string) error {
 	return syncDir(dir)
 }
 
-func expandConfigAliases(node, target *yaml.Node) {
-	for _, child := range node.Content {
-		if child.Kind == yaml.AliasNode && child.Alias == target {
-			*child = *target
-			child.Anchor = ""
-		} else {
-			expandConfigAliases(child, target)
+func setConfigDirectory(doc *yaml.Node, dir string) error {
+	if len(doc.Content) == 0 {
+		return errors.New("empty config file")
+	}
+	fields := doc.Content[0]
+	if fields.ShortTag() == "!!null" {
+		*fields = yaml.Node{Kind: yaml.MappingNode}
+	} else if fields.Kind != yaml.MappingNode {
+		return errors.New("expected a YAML mapping in the config file")
+	}
+
+	for i := 0; i < len(fields.Content); i += 2 {
+		var key string
+		if err := fields.Content[i].Decode(&key); err != nil {
+			return err
+		} else if key != "directory" {
+			continue
 		}
+		value := fields.Content[i+1]
+		if value.Anchor != "" {
+			expandConfigAliases(fields, value)
+		}
+		value.SetString(dir)
+		return nil
+	}
+
+	key := &yaml.Node{Kind: yaml.ScalarNode, Value: "directory"}
+	value := new(yaml.Node)
+	value.SetString(dir)
+	fields.Content = append(fields.Content, key, value)
+	return nil
+}
+
+func expandConfigAliases(node, target *yaml.Node) {
+	if node.Alias == target {
+		node.Kind = target.Kind
+		node.Tag = target.Tag
+		node.Style = target.Style
+		node.Value = target.Value
+		node.Content = target.Content
+		node.Alias = nil
+		return
+	}
+	for _, child := range node.Content {
+		expandConfigAliases(child, target)
 	}
 }
 
