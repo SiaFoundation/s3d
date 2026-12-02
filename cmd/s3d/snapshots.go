@@ -223,6 +223,7 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 		checkFatalError(msg, err)
 	}
 
+	fmt.Println()
 	fmt.Println("Downloading snapshot", snap.ObjectID)
 	if err := sia.DownloadSnapshot(ctx, sdkClient, snap, tmp); err != nil {
 		tmp.Close()
@@ -237,12 +238,16 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 	checkFatalError("failed to sync the destination", syncDir(destDir))
 
 	fmt.Printf("Saved the %s snapshot with %d objects to %s.\n", snap.Metadata.CreatedAt.Format(time.RFC3339), snap.Metadata.ObjectCount, strconv.Quote(dbPath))
+
+	fmt.Println()
 	destConfig := filepath.Join(destDir, "s3d.yml")
 	if configFile != "" && promptYesNo(fmt.Sprintf("Copy %q to %q?", configFile, destConfig)) {
 		checkFatalError("failed to copy the config file", copyRestoreConfig(configFile, destDir))
 	} else {
 		fmt.Printf("To create a config file, run 's3d config' with %s set to %q and %s set to %q.\n", configFileEnvVar, destConfig, dataDirEnvVar, destDir)
 	}
+
+	fmt.Println()
 	warnRestoreEnv(destDir, configFileEnvVar, destConfig)
 	warnRestoreEnv(destDir, dataDirEnvVar, destDir)
 	fmt.Printf("Stop the original instance before starting s3d from %q.\n", destDir)
@@ -335,6 +340,7 @@ func promptSnapshot(snapshots []sia.RemoteSnapshot) sia.RemoteSnapshot {
 		checkFatalError("failed to restore snapshot", errors.New("no snapshots found on the network"))
 	}
 
+	fmt.Println()
 	var restorable int
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "#\tSIA OBJECT ID\tCREATED\tOBJECTS\tSCHEDULED\tDB VERSION\tS3D VERSION")
