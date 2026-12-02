@@ -282,27 +282,35 @@ After the download, s3d offers to copy your existing config if it finds one.
 The new `s3d.yml` points to the restored database. You can edit it before
 starting s3d.
 
-> [!NOTE]
+> [!WARNING]
 > Stop the original instance before starting s3d on the restored database.
 > Both instances use the same Sia app key, and their background jobs can
-> unpin each other's data. Pause applications that write to s3d while you
-> inspect the restore.
+> unpin each other's data. Background jobs continue to run while you
+> inspect the restored instance.
+>
+> Block normal client traffic before starting the restored instance.
+> Users, access keys and bucket policies revert to their state in the
+> snapshot. Before resuming traffic, reapply any access changes you made
+> since the snapshot.
 
 #### Running s3d directly, without Docker
 
 ```sh
-s3d snapshots restore [--out <directory> [<sia-object-id>]]
+s3d snapshots restore
 ```
 
 `s3d snapshots restore` lists the snapshots on Sia by date, newest first.
 Enter a snapshot number, then the directory where s3d should save the database.
-If you know the Sia object ID, pass it with `--out <directory>` to download
-that snapshot directly.
+Restoring by Sia object ID requires a destination. Append
+`--out <directory> <sia-object-id>` to the command.
 
 Change into the restored directory and apply any `S3D_CONFIG_FILE` and
 `S3D_DATA_DIR` settings printed by restore. If there is no `s3d.yml` in
 that directory, run `s3d config` to create it and set an admin password.
 Then run `s3d`.
+Check that the `database` path in the `server started` message points to the
+restored `s3d.db`. Use your S3 client to list your buckets and download a
+known object.
 
 If you normally run s3d as a service, give the service the same working
 directory and environment to keep using the restored database. To switch
@@ -316,9 +324,10 @@ into the [Compose volume](#docker). This example keeps the original database
 at `/data/s3d.db` and writes the restored copy to `/data/restored/s3d.db`.
 
 ```sh
-docker compose run --rm s3d snapshots restore --out /data/restored [<sia-object-id>]
+docker compose run --rm s3d snapshots restore --out /data/restored
 ```
 
+To restore a specific snapshot, append its Sia object ID to the command.
 If you need a new config, run the wizard with the restored paths.
 
 ```sh
@@ -335,10 +344,13 @@ docker compose run --rm --service-ports \
   -e S3D_CONFIG_FILE=/data/restored/s3d.yml -e S3D_DATA_DIR=/data/restored s3d
 ```
 
+Check that the `server started` message in this terminal shows
+`/data/restored/s3d.db`. Use your S3 client to list your buckets and
+download a known object.
+
 Press Ctrl+C when you finish. To switch back, run `docker compose up -d`
 with the original Compose file. To keep the restored database, set these
-variables under the `s3d` service in `docker-compose.yml`, then run
-`docker compose up -d`.
+variables under the `s3d` service in `docker-compose.yml`.
 
 ```yaml
 environment:
@@ -346,18 +358,14 @@ environment:
   S3D_DATA_DIR: /data/restored
 ```
 
-#### Checking the restored database
+Start the service with `docker compose up -d`. Run `docker compose logs s3d`
+and check that the latest `server started` message shows `/data/restored/s3d.db`.
 
-Check the `database` path in the `server started` log. With Compose,
-`docker compose logs s3d` should show `/data/restored/s3d.db` after the
-service starts. Use your S3 client to list your buckets and download a
-known object.
+#### Resuming scheduled snapshots
 
-Access keys and bucket policies removed since the snapshot are active again.
-Reapply those changes before resuming client traffic. Scheduled snapshots
-are disabled in the restored database. If you used them, [set the schedule
-and retention counts](#scheduling) after switching. With Compose, prefix
-the scheduling commands with `docker compose exec s3d`.
+Scheduled snapshots are disabled in the restored database. If you used them,
+[set the schedule and retention counts](#scheduling) after switching. With
+Compose, prefix the scheduling commands with `docker compose exec s3d`.
 
 ## HTTPS
 
