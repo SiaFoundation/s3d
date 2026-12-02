@@ -2,4 +2,4 @@
 default: patch
 ---
 
-# Offer to copy the config file when restoring a snapshot
+# Improve the snapshot restore flow and documentation
