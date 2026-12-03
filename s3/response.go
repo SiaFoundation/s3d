@@ -67,7 +67,7 @@ func writeErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
 		keep = append(keep, "Allow")
 	}
 	if s3Err.HTTPStatus == http.StatusForbidden {
-		// a refused HeadBucket still names the region, a missing bucket has none
+		// a refused HeadBucket still names the region
 		keep = append(keep, HeaderBucketRegion)
 	}
 
