@@ -2128,17 +2128,19 @@ func TestGetObjectReplacedMidRead(t *testing.T) {
 	first := []byte("aaaa")
 	second := []byte("bbbbbbbbbbbb")
 
+	putObject := func(t *testing.T, s3Tester *testutil.S3Tester) {
+		if err := s3Tester.AddObject(bucket, key, first, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tests := []struct {
-		name  string
-		write func(*testing.T, *testutil.S3Tester)
+		name     string
+		write    func(*testing.T, *testutil.S3Tester)
+		uploaded bool
 	}{
 		{
-			name: "SinglePart",
-			write: func(t *testing.T, s3Tester *testutil.S3Tester) {
-				if err := s3Tester.AddObject(bucket, key, first, nil); err != nil {
-					t.Fatal(err)
-				}
-			},
+			name:  "SinglePart",
+			write: putObject,
 		},
 		{
 			name: "Multipart",
@@ -2159,6 +2161,11 @@ func TestGetObjectReplacedMidRead(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:     "Uploaded",
+			write:    putObject,
+			uploaded: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2171,12 +2178,32 @@ func TestGetObjectReplacedMidRead(t *testing.T) {
 			}
 			t.Cleanup(func() { store.Close() })
 
+			if err := store.CreateUser(testutil.Owner); err != nil {
+				t.Fatal(err)
+			} else if err := store.CreateAccessKey(testutil.Owner, testutil.AccessKeyID, testutil.SecretAccessKey); err != nil {
+				t.Fatal(err)
+			}
+
 			racer := &replaceOnFirstRead{Store: store}
-			s3Tester := testutil.NewCustomTester(t, dir, racer, testutil.NewMemorySDK(), log)
+			memSDK := testutil.NewMemorySDK()
+			backend, err := sia.New(t.Context(), memSDK, racer, dir, sia.WithUploadDisabled(), sia.WithLogger(log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { backend.Close() })
+			s3Tester := testutil.NewTester(t, testutil.WithBackend(backend))
 			if err := s3Tester.CreateBucket(t.Context(), bucket); err != nil {
 				t.Fatal(err)
 			}
 			tc.write(t, s3Tester)
+
+			// a flushed upload keeps its file until the pin lands, so the row names a file and a Sia object
+			if tc.uploaded {
+				memSDK.SetPinError(errors.New("pin blocked"))
+				if err := backend.FlushObjects(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			// fn runs on the request handler's goroutine
 			racer.fn = func() {

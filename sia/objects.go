@@ -24,6 +24,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var errUploadVanished = errors.New("pending upload file vanished")
+
 // addDiskUsage records size bytes of disk usage. When a limit is configured it
 // reserves the space against that limit, blocking until enough is available. If
 // no space frees up within the disk usage timeout it fails with ErrSlowDown so
@@ -344,16 +346,16 @@ func (s *Sia) HeadObject(ctx context.Context, bucket s3.BucketID, object string,
 }
 
 func (s *Sia) headOrGetObject(ctx context.Context, bucket s3.BucketID, object string, version s3.VersionRequest, requestedRange *s3.ObjectRangeRequest, partNumber *int32, head bool) (*s3.Object, error) {
-	resp, err := s.readObject(ctx, bucket, object, version, requestedRange, partNumber, head, false)
-	if errors.Is(err, fs.ErrNotExist) {
-		resp, err = s.readObject(ctx, bucket, object, version, requestedRange, partNumber, head, true)
+	resp, err := s.readObject(ctx, bucket, object, version, requestedRange, partNumber, head)
+	if errors.Is(err, errUploadVanished) {
+		resp, err = s.readObject(ctx, bucket, object, version, requestedRange, partNumber, head)
 	}
 	return resp, err
 }
 
-// readObject resolves an object into a response. final serves the object's Sia
-// data instead of reporting a vanished upload file as [fs.ErrNotExist].
-func (s *Sia) readObject(ctx context.Context, bucket s3.BucketID, object string, version s3.VersionRequest, requestedRange *s3.ObjectRangeRequest, partNumber *int32, head, final bool) (*s3.Object, error) {
+// readObject resolves an object into a response. An upload file that left disk
+// after the metadata read is reported as errUploadVanished.
+func (s *Sia) readObject(ctx context.Context, bucket s3.BucketID, object string, version s3.VersionRequest, requestedRange *s3.ObjectRangeRequest, partNumber *int32, head bool) (*s3.Object, error) {
 	obj, err := s.store.GetObjectWithTags(bucket, object, version, partNumber)
 	if err != nil {
 		return nil, err
@@ -408,15 +410,13 @@ func (s *Sia) readObject(ctx context.Context, bucket s3.BucketID, object string,
 	// read from disk if the object hasn't been uploaded yet
 	if obj.FileName != nil {
 		rc, err := s.openUpload(obj.FileName, obj.IsMultipart(), obj.Parts, resp.Range)
-		if errors.Is(err, fs.ErrNotExist) && !final {
-			return nil, err
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errUploadVanished
+		} else if err != nil {
 			return nil, fmt.Errorf("failed to open pending upload file: %w", err)
-		} else if rc != nil {
-			resp.Body = rc
-			return resp, nil
 		}
+		resp.Body = rc
+		return resp, nil
 	}
 
 	if obj.SiaObject == nil {
