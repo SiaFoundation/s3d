@@ -286,7 +286,8 @@ func TestIndexdSDKObjectEvents(t *testing.T) {
 	s := mockSDK(t)
 	ctx := t.Context()
 
-	obj := uploadObject(t, s, frand.Bytes(1<<20))
+	meta := []byte(`{"bucket":"bucket","name":"obj"}`)
+	obj := uploadObject(t, s, frand.Bytes(1<<20)).WithMetadata(meta)
 
 	sealed, err := s.SealObject(obj)
 	if err != nil {
@@ -335,13 +336,32 @@ func TestIndexdSDKObjectEvents(t *testing.T) {
 			t.Fatal("the cursor returned the event it was built from")
 		}
 	}
+
+	summaries, err := s.ObjectEventSummaries(ctx, slabs.Cursor{}, 100)
+	if err != nil {
+		t.Fatalf("event summaries: %v", err)
+	}
+	var summary *sdk.ObjectEventSummary
+	for i := range summaries {
+		if summaries[i].ID == sealed.ID() {
+			summary = &summaries[i]
+		}
+	}
+	if summary == nil {
+		t.Fatalf("the pinned object is absent from %d summaries", len(summaries))
+	}
+	if summary.Object == nil {
+		t.Fatal("a write summary carried no object")
+	}
+	if !bytes.Equal(summary.Object.Metadata, meta) {
+		t.Fatalf("the summary carries metadata %s, wanted %s", summary.Object.Metadata, meta)
+	}
 }
 
 // TestIndexdSDKUpload drives the streaming upload CreateSnapshot takes, which
-// the packed path does not cover. It is also the only caller that sets
-// metadata on the object it uploads, so this is the one test where the sealed
-// form carries encrypted metadata and it has to survive the seal to be
-// readable when a snapshot is restored.
+// the packed path does not cover. It also sets metadata on the object it
+// uploads, so the sealed form carries encrypted metadata and it has to survive
+// the seal to be readable when a snapshot is restored.
 func TestIndexdSDKUpload(t *testing.T) {
 	s := mockSDK(t)
 	ctx := t.Context()

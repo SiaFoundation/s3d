@@ -39,7 +39,7 @@ func ListRemoteSnapshots(ctx context.Context, sdk SDK) ([]RemoteSnapshot, error)
 
 	var cursor slabs.Cursor
 	for {
-		events, err := sdk.ObjectEvents(ctx, cursor, remoteSnapshotBatchSize)
+		events, err := sdk.ObjectEventSummaries(ctx, cursor, remoteSnapshotBatchSize)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch object events: %w", err)
 		} else if len(events) == 0 {
@@ -56,14 +56,13 @@ func ListRemoteSnapshots(ctx context.Context, sdk SDK) ([]RemoteSnapshot, error)
 				continue
 			}
 
-			meta, ok := snapshotMetadata(ev.Object)
+			meta, ok := snapshotMetadata(ev.Object.Metadata)
 			if !ok || meta.Validate() != nil {
 				continue
 			}
 			found[ev.ID] = RemoteSnapshot{
 				ObjectID: ev.ID,
 				Metadata: meta,
-				object:   ev.Object,
 			}
 		}
 
@@ -94,7 +93,7 @@ func FetchRemoteSnapshot(ctx context.Context, sdk SDK, objectID types.Hash256) (
 		return RemoteSnapshot{}, fmt.Errorf("failed to fetch object: %w", err)
 	}
 
-	meta, ok := snapshotMetadata(obj)
+	meta, ok := snapshotMetadata(obj.Metadata())
 	if !ok {
 		return RemoteSnapshot{}, fmt.Errorf("object %v is not a snapshot", objectID)
 	} else if err := meta.Validate(); err != nil {
@@ -108,6 +107,14 @@ func FetchRemoteSnapshot(ctx context.Context, sdk SDK, objectID types.Hash256) (
 func DownloadSnapshot(ctx context.Context, sdk SDK, snap RemoteSnapshot, w io.Writer) error {
 	if snap.Metadata.Encoding != objects.SnapshotEncodingGzip {
 		return fmt.Errorf("unsupported snapshot encoding %q", snap.Metadata.Encoding)
+	}
+
+	if snap.object == nil {
+		var err error
+		snap.object, err = sdk.Object(ctx, snap.ObjectID)
+		if err != nil {
+			return fmt.Errorf("failed to fetch snapshot object: %w", err)
+		}
 	}
 
 	r, err := sdk.Download(ctx, snap.object, nil)

@@ -36,7 +36,7 @@ type (
 		staged      map[types.Hash256]*uploadedObject
 		handles     map[*sdk.Object]types.Hash256
 		events      []sdk.ObjectEvent
-		eventsErr   error // when set, ObjectEvents returns this error
+		eventsErr   error // when set, the event listings return this error
 		deleteErr   error // when set, DeleteObject returns this error
 		slabSize    int64
 		failUploads bool
@@ -51,7 +51,7 @@ type (
 		prePinHook  func()                // when non-nil, PinObject runs this first
 		pinHook     func(obj *sdk.Object) // when non-nil, PinObject runs this after a successful pin
 
-		objectEventCalls int // number of ObjectEvents calls observed
+		objectEventCalls int // number of event listing calls observed
 	}
 
 	uploadedObject struct {
@@ -122,18 +122,15 @@ func (o *uploadedObject) seal(metadata []byte) sdk.SealedObject {
 }
 
 // handle returns a new SDK object standing for the uploaded one, carrying its
-// metadata the way one from the real SDK does.
-//
-// s.mu must be held.
+// metadata the way one from the real SDK does. The caller must hold s.mu.
 func (s *MemorySDK) handle(obj *uploadedObject) *sdk.Object {
 	h := sdk.NewEmptyObject().WithMetadata(obj.metadata)
 	s.handles[h] = obj.id()
 	return h
 }
 
-// lookup resolves an issued object to the uploaded one it stands for.
-//
-// s.mu must be held.
+// lookup resolves an issued object to the uploaded one it stands for. The
+// caller must hold s.mu.
 func (s *MemorySDK) lookup(obj *sdk.Object) (*uploadedObject, error) {
 	id, ok := s.handles[obj]
 	if !ok {
@@ -223,17 +220,9 @@ func (s *MemorySDK) SetEvents(events []sdk.ObjectEvent) {
 	s.events = events
 }
 
-// ObjectEvents returns object events starting from the given cursor, up to the
-// given limit.
-func (s *MemorySDK) ObjectEvents(_ context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.objectEventCalls++
-	if s.eventsErr != nil {
-		return nil, s.eventsErr
-	}
-
+// eventsAfter returns the events following cursor, up to the given limit. The
+// caller must hold s.mu.
+func (s *MemorySDK) eventsAfter(cursor slabs.Cursor, limit int) []sdk.ObjectEvent {
 	sorted := slices.Clone(s.events)
 	slices.SortFunc(sorted, func(a, b sdk.ObjectEvent) int {
 		if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
@@ -249,6 +238,27 @@ func (s *MemorySDK) ObjectEvents(_ context.Context, cursor slabs.Cursor, limit i
 		if !after {
 			continue
 		}
+		filtered = append(filtered, ev)
+		if len(filtered) >= limit {
+			break
+		}
+	}
+	return filtered
+}
+
+// ObjectEvents returns object events starting from the given cursor, up to the
+// given limit.
+func (s *MemorySDK) ObjectEvents(_ context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.objectEventCalls++
+	if s.eventsErr != nil {
+		return nil, s.eventsErr
+	}
+
+	events := s.eventsAfter(cursor, limit)
+	for i, ev := range events {
 		// The real feed hands out a fresh handle per call, which the caller
 		// owns and may close, so reuse one and the next call reads an object
 		// that has already been closed. Every object this SDK issues has to
@@ -256,14 +266,46 @@ func (s *MemorySDK) ObjectEvents(_ context.Context, cursor slabs.Cursor, limit i
 		if ev.Object != nil {
 			h := sdk.NewEmptyObject().WithMetadata(ev.Object.Metadata())
 			s.handles[h] = ev.ID
-			ev.Object = h
-		}
-		filtered = append(filtered, ev)
-		if len(filtered) >= limit {
-			break
+			events[i].Object = h
 		}
 	}
-	return filtered, nil
+	return events, nil
+}
+
+// ObjectEventSummaries returns object event summaries starting from the given
+// cursor, up to the given limit.
+func (s *MemorySDK) ObjectEventSummaries(_ context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEventSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.objectEventCalls++
+	if s.eventsErr != nil {
+		return nil, s.eventsErr
+	}
+
+	events := s.eventsAfter(cursor, limit)
+	summaries := make([]sdk.ObjectEventSummary, 0, len(events))
+	for _, ev := range events {
+		summary := sdk.ObjectEventSummary{
+			ID:        ev.ID,
+			Deleted:   ev.Deleted,
+			UpdatedAt: ev.UpdatedAt,
+		}
+		if ev.Object != nil {
+			var size uint64
+			if uploaded, ok := s.objects[ev.ID]; ok {
+				size = uint64(len(uploaded.data))
+			}
+			summary.Object = &sdk.ObjectSummary{
+				ID:        ev.ID,
+				Size:      size,
+				Metadata:  ev.Object.Metadata(),
+				UpdatedAt: ev.UpdatedAt,
+			}
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries, nil
 }
 
 // ObjectEventCalls returns how many times the event stream was enumerated.
