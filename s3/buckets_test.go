@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/SiaFoundation/s3d/s3/s3errs"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	service "github.com/aws/aws-sdk-go-v2/service/s3"
 	"go.uber.org/zap/zaptest"
 )
@@ -217,4 +219,37 @@ func TestCreateBucketObjectLockHeader(t *testing.T) {
 	if rec := do(t, http.MethodGet, "/absent?object-lock", ""); rec.Code != http.StatusNotFound {
 		t.Fatal("unexpected", rec.Code, rec.Body)
 	}
+}
+
+func TestHeadBucketRegion(t *testing.T) {
+	const bucket = "region"
+
+	s3Tester := testutil.NewTester(t, testutil.WithKeyPair("other", "foo", "bar"))
+	if err := s3Tester.CreateBucket(t.Context(), bucket); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := s3Tester.Client().HeadBucket(t.Context(), &service.HeadBucketInput{
+		Bucket: aws.String(bucket),
+	})
+	if err != nil {
+		t.Fatal(err)
+	} else if aws.ToString(resp.BucketRegion) != s3.DefaultRegion {
+		t.Fatal("unexpected", aws.ToString(resp.BucketRegion))
+	}
+
+	assertRefused := func(tester *testutil.S3Tester, bucket string, want s3errs.Error, region string) {
+		t.Helper()
+		err := tester.HeadBucket(t.Context(), bucket)
+		testutil.AssertS3StatusCode(t, want, err)
+		var re *awshttp.ResponseError
+		if !errors.As(err, &re) {
+			t.Fatal("expected a response error, got", err)
+		} else if got := re.Response.Header.Get(s3.HeaderBucketRegion); got != region {
+			t.Fatal("unexpected", got)
+		}
+	}
+	assertRefused(s3Tester.ChangeAccessKey(t, "foo", "bar"), bucket, s3errs.ErrAccessDenied, s3.DefaultRegion)
+	assertRefused(s3Tester.Anonymous(), bucket, s3errs.ErrAccessDenied, s3.DefaultRegion)
+	assertRefused(s3Tester, "missing", s3errs.ErrNoSuchBucket, "")
 }

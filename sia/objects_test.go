@@ -2102,3 +2102,136 @@ func TestPutObjectUndeclaredLength(t *testing.T) {
 		t.Fatalf("expected an empty object, got %d bytes", obj.Size)
 	}
 }
+
+// replaceOnFirstRead runs fn once, after the first object metadata read.
+type replaceOnFirstRead struct {
+	sia.Store
+	fn func()
+}
+
+func (s *replaceOnFirstRead) GetObjectWithTags(bucket s3.BucketID, object string, version s3.VersionRequest, partNumber *int32) (*objects.Object, error) {
+	obj, err := s.Store.GetObjectWithTags(bucket, object, version, partNumber)
+	if fn := s.fn; fn != nil {
+		s.fn = nil
+		fn()
+	}
+	return obj, err
+}
+
+// TestGetObjectReplacedMidRead covers a write landing between the metadata read
+// and the upload file open. An unversioned bucket reuses the null version ID,
+// so retrying the open against the same version could serve the replacement's
+// bytes under the first version's ETag, size and range. Replacing a multipart
+// object also deletes its part rows, so they have to be read with the object.
+func TestGetObjectReplacedMidRead(t *testing.T) {
+	const bucket, key = "race", "obj"
+	first := []byte("aaaa")
+	second := []byte("bbbbbbbbbbbb")
+
+	putObject := func(t *testing.T, s3Tester *testutil.S3Tester) {
+		if err := s3Tester.AddObject(bucket, key, first, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name     string
+		write    func(*testing.T, *testutil.S3Tester)
+		uploaded bool
+	}{
+		{
+			name:  "SinglePart",
+			write: putObject,
+		},
+		{
+			name: "Multipart",
+			write: func(t *testing.T, s3Tester *testutil.S3Tester) {
+				mu, err := s3Tester.CreateMultipartUpload(t.Context(), bucket, key, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				uploadID := *mu.UploadId
+				up, err := s3Tester.UploadPart(t.Context(), bucket, key, uploadID, 1, first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s3Tester.CompleteMultipartUpload(t.Context(), bucket, key, uploadID, []types.CompletedPart{
+					{PartNumber: aws.Int32(1), ETag: up.ETag},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:     "Uploaded",
+			write:    putObject,
+			uploaded: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			log := zaptest.NewLogger(t)
+			dir := t.TempDir()
+
+			store, err := sqlite.OpenDatabase(filepath.Join(dir, "s3d.sqlite"), log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { store.Close() })
+
+			if err := store.CreateUser(testutil.Owner); err != nil {
+				t.Fatal(err)
+			} else if err := store.CreateAccessKey(testutil.Owner, testutil.AccessKeyID, testutil.SecretAccessKey); err != nil {
+				t.Fatal(err)
+			}
+
+			racer := &replaceOnFirstRead{Store: store}
+			memSDK := testutil.NewMemorySDK()
+			backend, err := sia.New(t.Context(), memSDK, racer, dir, sia.WithUploadDisabled(), sia.WithLogger(log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { backend.Close() })
+			s3Tester := testutil.NewTester(t, testutil.WithBackend(backend))
+			if err := s3Tester.CreateBucket(t.Context(), bucket); err != nil {
+				t.Fatal(err)
+			}
+			tc.write(t, s3Tester)
+
+			// a flushed upload keeps its file until the pin lands, so the row names a file and a Sia object
+			if tc.uploaded {
+				memSDK.SetPinError(errors.New("pin blocked"))
+				if err := backend.FlushObjects(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// fn runs on the request handler's goroutine
+			racer.fn = func() {
+				if err := s3Tester.AddObject(bucket, key, second, nil); err != nil {
+					t.Error(err)
+				}
+			}
+
+			obj, err := s3Tester.GetObject(t.Context(), bucket, key, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer obj.Body.Close()
+
+			body, err := io.ReadAll(obj.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// the metadata must describe the bytes, and the replacement wins
+			sum := md5.Sum(body)
+			if obj.Size != int64(len(body)) {
+				t.Fatal("content length mismatch", obj.Size, len(body))
+			} else if obj.ContentMD5 != sum {
+				t.Fatal("etag mismatch", obj.ContentMD5, sum)
+			} else if !bytes.Equal(body, second) {
+				t.Fatal("expected the replacement body", len(body))
+			}
+		})
+	}
+}

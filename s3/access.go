@@ -66,7 +66,10 @@ type operation struct {
 	// form fields. Its handler authorizes the caller once it has verified
 	// them, so it is not given an action.
 	formAuth bool
-	serve    func(http.ResponseWriter, *http.Request, *bucketAccess) error
+	// reportsRegion marks a HeadBucket request, which names the bucket's
+	// region even when the caller is refused.
+	reportsRegion bool
+	serve         func(http.ResponseWriter, *http.Request, *bucketAccess) error
 }
 
 // authorize resolves the caller's access to bucket and requires op's action on

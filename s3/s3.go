@@ -748,6 +748,9 @@ func (s *s3) routeBase(w http.ResponseWriter, r *http.Request, caller *auth.Call
 		// is not told how to correct it
 		err = s3errs.ErrAccessDenied
 	} else if err == nil {
+		if op.reportsRegion {
+			w.Header().Set(HeaderBucketRegion, s.bucketRegion())
+		}
 		var access *bucketAccess
 		access, err = s.authorize(r, caller, bucket, object, op)
 		if err == nil && object != "" && !s.validVersion(VersionFromQuery(r.URL.Query()["versionId"])) {
