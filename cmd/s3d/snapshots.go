@@ -53,7 +53,7 @@ objects it was withholding can be unpinned.
 Snapshots are addressed by their Sia object ID, printed when a snapshot is
 created and by 'snapshots list'.`
 
-	snapshotsRestoreUsage = `Usage: s3d snapshots restore [--out <dir>] [<sia object id>]
+	snapshotsRestoreUsage = `Usage: s3d snapshots restore [--out <directory> [<sia-object-id>]]
 
 Restore a database from a snapshot stored on Sia into a new data directory.
 
@@ -62,14 +62,11 @@ phrase when this machine has no app key, lists the snapshots stored on the
 network and asks which one to restore and where to put it. Listing enumerates
 every object in the account, so it takes longer the more you have stored.
 
-Given a Sia object ID the snapshot is fetched in a single request and written
-to the --out directory, without enumerating and, on a machine that already
-holds an authorized app key, without prompting. The object ID is printed when a
-snapshot is created and by 'snapshots list'.
+Supply a Sia object ID and --out to fetch the snapshot directly. The object ID
+is printed when a snapshot is created and by 'snapshots list'.
 
-The destination must be empty or missing, so a restore can never overwrite an
-existing database. Run 's3d config' for the restored directory before starting
-s3d.`
+Choose an empty folder or a path for a new folder. If s3d finds an existing
+config file, it offers to copy it into that folder.`
 
 	snapshotsScheduleUsage = `Usage: s3d snapshots schedule [command]
 
@@ -186,14 +183,16 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 
 	destDir := out
 	if destDir != "" {
-		checkFatalError("invalid destination", prepareRestoreDir(destDir))
+		var err error
+		destDir, err = prepareRestoreDir(destDir)
+		checkFatalError("invalid destination", err)
 	}
 
 	sdkClient := openRestoreSDK(ctx)
 
 	var snap sia.RemoteSnapshot
 	if interactive {
-		fmt.Println("Enumerating snapshots on the Sia network. This may take a while...")
+		fmt.Println("Looking for snapshots on Sia. This may take a while...")
 		snapshots, err := sia.ListRemoteSnapshots(ctx, sdkClient)
 		checkFatalError("failed to list remote snapshots", err)
 		snap = promptSnapshot(snapshots)
@@ -224,6 +223,7 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 		checkFatalError(msg, err)
 	}
 
+	fmt.Println()
 	fmt.Println("Downloading snapshot", snap.ObjectID)
 	if err := sia.DownloadSnapshot(ctx, sdkClient, snap, tmp); err != nil {
 		tmp.Close()
@@ -237,9 +237,20 @@ func runSnapshotsRestore(ctx context.Context, cmd *flag.FlagSet, out string) {
 	checkFatalRestoreError("failed to write database", os.Rename(tmp.Name(), dbPath))
 	checkFatalError("failed to sync the destination", syncDir(destDir))
 
-	fmt.Printf("Restored %d objects from the snapshot taken at %s.\n", snap.Metadata.ObjectCount, snap.Metadata.CreatedAt.Format(time.RFC3339))
-	fmt.Println("Database written to", dbPath)
-	fmt.Println("Run 's3d config' for this directory, then start s3d to reconcile it with the network.")
+	fmt.Printf("Saved the %s snapshot with %d objects to %s.\n", snap.Metadata.CreatedAt.Format(time.RFC3339), snap.Metadata.ObjectCount, strconv.Quote(dbPath))
+
+	fmt.Println()
+	destConfig := filepath.Join(destDir, "s3d.yml")
+	if configFile != "" && promptYesNo(fmt.Sprintf("Copy %q to %q?", configFile, destConfig)) {
+		checkFatalError("failed to copy the config file", copyRestoreConfig(configFile, destDir))
+	} else {
+		fmt.Printf("To create a config file, run 's3d config' with %s set to %q and %s set to %q.\n", configFileEnvVar, destConfig, dataDirEnvVar, destDir)
+	}
+
+	fmt.Println()
+	warnRestoreEnv(destDir, configFileEnvVar, destConfig)
+	warnRestoreEnv(destDir, dataDirEnvVar, destDir)
+	fmt.Printf("Stop the original instance before starting s3d from %q.\n", destDir)
 }
 
 func runSnapshotsSchedule(ctx context.Context, cmd *flag.FlagSet) {
@@ -329,6 +340,7 @@ func promptSnapshot(snapshots []sia.RemoteSnapshot) sia.RemoteSnapshot {
 		checkFatalError("failed to restore snapshot", errors.New("no snapshots found on the network"))
 	}
 
+	fmt.Println()
 	var restorable int
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "#\tSIA OBJECT ID\tCREATED\tOBJECTS\tSCHEDULED\tDB VERSION\tS3D VERSION")
@@ -369,11 +381,13 @@ func promptRestoreDir() string {
 		dir := readInput("Directory to restore into")
 		if dir == "" {
 			continue
-		} else if err := prepareRestoreDir(dir); err != nil {
+		}
+		abs, err := prepareRestoreDir(dir)
+		if err != nil {
 			fmt.Println(ansiStyle("31", err.Error()))
 			continue
 		}
-		return dir
+		return abs
 	}
 }
 
@@ -389,18 +403,22 @@ func syncDir(path string) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-// prepareRestoreDir creates dir when it is missing and reports an error when it
-// already holds anything.
-func prepareRestoreDir(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return os.MkdirAll(dir, 0700)
-	} else if err != nil {
-		return err
-	} else if len(entries) != 0 {
-		return fmt.Errorf("%s is not empty, restore into a new directory", dir)
+// prepareRestoreDir creates dir when it is missing, reports an error when it
+// already holds anything and returns its absolute path.
+func prepareRestoreDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	entries, err := os.ReadDir(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return abs, os.MkdirAll(abs, 0700)
+	} else if err != nil {
+		return "", err
+	} else if len(entries) != 0 {
+		return "", fmt.Errorf("%s is not empty, restore into a new directory", abs)
+	}
+	return abs, nil
 }
 
 // checkSnapshotVersion reports whether this build can read the snapshot's
@@ -420,6 +438,26 @@ func scheduledMark(scheduled bool) string {
 		return "yes"
 	}
 	return ""
+}
+
+func warnRestoreEnv(dir, name, want string) {
+	value := os.Getenv(name)
+	if value == "" {
+		return
+	}
+	path := value
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	if rel, err := filepath.Rel(want, path); err == nil && rel == "." {
+		return
+	}
+	current, err := os.Stat(path)
+	target, targetErr := os.Stat(want)
+	if err == nil && targetErr == nil && os.SameFile(current, target) {
+		return
+	}
+	fmt.Println(ansiStyle("33", fmt.Sprintf("%s is set to %q. Set it to %q before starting s3d from the restored directory.", name, value, want)))
 }
 
 func printSnapshotSchedule(sched s3.SnapshotSchedule) {
