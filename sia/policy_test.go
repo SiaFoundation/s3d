@@ -943,8 +943,6 @@ func TestBucketPolicyGetPart(t *testing.T) {
 
 	if err := s3Tester.CreateBucket(t.Context(), bucket); err != nil {
 		t.Fatal(err)
-	} else if err := s3Tester.PutBucketVersioning(t.Context(), bucket, types.BucketVersioningStatusEnabled); err != nil {
-		t.Fatal(err)
 	}
 	allow := func(actions, resource string) string {
 		return fmt.Sprintf(`{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": [%s], "Resource": "arn:aws:s3:::%s/%s"}`, testutil.OtherOwner, actions, bucket, resource)
@@ -956,6 +954,56 @@ func TestBucketPolicyGetPart(t *testing.T) {
 		if err := s3Tester.PutBucketPolicy(t.Context(), bucket, policy); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	startUpload := func() (string, []types.CompletedPart) {
+		t.Helper()
+		upload, err := s3Tester.CreateMultipartUpload(t.Context(), bucket, object, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := aws.ToString(upload.UploadId)
+		part, err := s3Tester.UploadPart(t.Context(), bucket, object, id, 1, []byte(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, []types.CompletedPart{{ETag: part.ETag, PartNumber: aws.Int32(1)}}
+	}
+	readPart := func(id, versionID string) {
+		t.Helper()
+		res, err := other.GetPart(t.Context(), bucket, object, id, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if body, err := io.ReadAll(res.Body); err != nil {
+			t.Fatal(err)
+		} else if string(body) != id {
+			t.Fatal("unexpected", string(body))
+		} else if aws.ToString(res.VersionId) != versionID {
+			t.Fatal("unexpected", aws.ToString(res.VersionId))
+		}
+	}
+
+	// an upload completed in an unversioned bucket needs the plain read
+	nullID, parts := startUpload()
+	if _, err := s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, nullID, parts); err != nil {
+		t.Fatal(err)
+	}
+	grant(allow(`"s3:GetObject"`, "*"))
+	readPart(nullID, "")
+
+	// an upload initiated in an unversioned bucket needs the plain read while
+	// it is active, even after versioning is enabled
+	enabledID, parts := startUpload()
+	if err := s3Tester.PutBucketVersioning(t.Context(), bucket, types.BucketVersioningStatusEnabled); err != nil {
+		t.Fatal(err)
+	}
+	grant(allow(`"s3:GetObject", "s3:GetIncompleteUpload"`, "*"))
+	readPart(enabledID, "")
+	version, err := s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, enabledID, parts)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	upload, err := s3Tester.Client().CreateMultipartUpload(t.Context(), &service.CreateMultipartUploadInput{
@@ -1028,6 +1076,25 @@ func TestBucketPolicyGetPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	versionPolicy := func(effect, versionID string) string {
+		return fmt.Sprintf(`{"Effect": %q, "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "s3:GetObjectVersion", "Resource": "arn:aws:s3:::%s/*", "Condition": {"StringEquals": {"s3:VersionId": %q}}}`, effect, testutil.OtherOwner, bucket, versionID)
+	}
+	// a version that became noncurrent needs the version read, whatever the
+	// bucket's versioning when its upload was initiated
+	assertVersionRead := func(id, versionID string) {
+		t.Helper()
+		grant(allow(`"s3:GetObject"`, "*"))
+		_, err := other.GetObjectVersion(t.Context(), bucket, object, aws.String(versionID))
+		testutil.AssertS3Error(t, s3errs.ErrAccessDenied, err)
+		_, err = other.GetPart(t.Context(), bucket, object, id, 1, nil)
+		testutil.AssertS3Error(t, s3errs.ErrAccessDenied, err)
+
+		grant(versionPolicy("Allow", versionID))
+		readPart(id, versionID)
+	}
+	assertVersionRead(nullID, s3.Null)
+	assertVersionRead(enabledID, aws.ToString(version.VersionId))
+
 	grant(allow(`"s3:GetObjectVersion"`, "*"))
 	res, err = other.GetPart(t.Context(), bucket, object, uploadID, 1, nil)
 	if err != nil {
@@ -1049,72 +1116,67 @@ func TestBucketPolicyGetPart(t *testing.T) {
 
 	// the version the upload completed into is the one a condition on
 	// s3:VersionId matches, since the request names no version
-	denyVersion := fmt.Sprintf(`{"Effect": "Deny", "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "s3:GetObjectVersion", "Resource": "arn:aws:s3:::%s/*", "Condition": {"StringEquals": {"s3:VersionId": %q}}}`, testutil.OtherOwner, bucket, aws.ToString(completed.VersionId))
-	grant(allow(`"s3:GetObjectVersion"`, "*"), denyVersion)
+	grant(allow(`"s3:GetObjectVersion"`, "*"), versionPolicy("Deny", aws.ToString(completed.VersionId)))
 	_, err = other.GetPart(t.Context(), bucket, object, uploadID, 1, nil)
 	testutil.AssertS3Error(t, s3errs.ErrAccessDenied, err)
 
-	// an upload initiated while versioning was enabled keeps requiring the
-	// version read after versioning is suspended
-	upload, err = s3Tester.Client().CreateMultipartUpload(t.Context(), &service.CreateMultipartUploadInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(object),
-	})
-	if err != nil {
-		t.Fatal(err)
+	grant(versionPolicy("Allow", aws.ToString(completed.VersionId)))
+	input := &service.GetPartInput{
+		Bucket:              aws.String(bucket),
+		Key:                 aws.String(object),
+		UploadId:            aws.String(uploadID),
+		PartNumber:          aws.Int32(1),
+		ExpectedBucketOwner: aws.String(testutil.OtherOwner),
 	}
-	suspended := aws.ToString(upload.UploadId)
-	part, err = s3Tester.UploadPart(t.Context(), bucket, object, suspended, 1, []byte("part"))
-	if err != nil {
-		t.Fatal(err)
-	} else if err := s3Tester.PutBucketVersioning(t.Context(), bucket, types.BucketVersioningStatusSuspended); err != nil {
-		t.Fatal(err)
-	} else if _, err := s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, suspended, []types.CompletedPart{{ETag: part.ETag, PartNumber: aws.Int32(1)}}); err != nil {
-		t.Fatal(err)
-	}
-	grant(allow(`"s3:GetObject", "s3:GetIncompleteUpload"`, "*"))
-	_, err = other.GetPart(t.Context(), bucket, object, suspended, 1, nil)
+	_, err = other.Client().GetPart(t.Context(), input)
 	testutil.AssertS3Error(t, s3errs.ErrAccessDenied, err)
-	grant(allow(`"s3:GetObjectVersion"`, "*"))
-	res, err = other.GetPart(t.Context(), bucket, object, suspended, 1, nil)
+	input.ExpectedBucketOwner = aws.String(testutil.Owner)
+	res, err = other.Client().GetPart(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
+	input.PartNumber = aws.Int32(2)
+	_, err = other.Client().GetPart(t.Context(), input)
+	testutil.AssertS3Error(t, s3errs.ErrNoSuchPart, err)
 
-	// an upload initiated while the bucket was unversioned keeps requiring the
-	// plain read after versioning is enabled, and a condition on s3:VersionId
-	// does not reach it
-	const unversioned = "unversioned-at-initiation"
-	if err := s3Tester.CreateBucket(t.Context(), unversioned); err != nil {
+	// a presigned URL carries the owner in its query
+	presigner := service.NewPresignClient(other.Client())
+	presign := func(owner string) int {
+		t.Helper()
+		input.PartNumber = aws.Int32(1)
+		input.ExpectedBucketOwner = aws.String(owner)
+		presigned, err := presigner.PresignGetPart(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		} else if !strings.Contains(presigned.URL, "x-amz-expected-bucket-owner=") {
+			t.Fatalf("expected the owner in %s", presigned.URL)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, presigned.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := presign(testutil.OtherOwner); status != http.StatusForbidden {
+		t.Fatal("unexpected", status)
+	} else if status := presign(testutil.Owner); status != http.StatusOK {
+		t.Fatal("unexpected", status)
+	}
+
+	// the null version completed in a suspended bucket needs the version read
+	suspended, parts := startUpload()
+	if err := s3Tester.PutBucketVersioning(t.Context(), bucket, types.BucketVersioningStatusSuspended); err != nil {
+		t.Fatal(err)
+	} else if _, err := s3Tester.CompleteMultipartUpload(t.Context(), bucket, object, suspended, parts); err != nil {
 		t.Fatal(err)
 	}
-	upload, err = s3Tester.CreateMultipartUpload(t.Context(), unversioned, object, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := aws.ToString(upload.UploadId)
-	if err := s3Tester.PutBucketVersioning(t.Context(), unversioned, types.BucketVersioningStatusEnabled); err != nil {
-		t.Fatal(err)
-	}
-	part, err = s3Tester.UploadPart(t.Context(), unversioned, object, enabled, 1, []byte("part"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed, err = s3Tester.CompleteMultipartUpload(t.Context(), unversioned, object, enabled, []types.CompletedPart{{ETag: part.ETag, PartNumber: aws.Int32(1)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy := fmt.Sprintf(`{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::%[1]s:root"}, "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%[2]s/*"}, {"Effect": "Deny", "Principal": {"AWS": "arn:aws:iam::%[1]s:root"}, "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%[2]s/*", "Condition": {"StringEquals": {"s3:VersionId": %[3]q}}}]}`,
-		testutil.OtherOwner, unversioned, aws.ToString(completed.VersionId))
-	if err := s3Tester.PutBucketPolicy(t.Context(), unversioned, policy); err != nil {
-		t.Fatal(err)
-	}
-	res, err = other.GetPart(t.Context(), unversioned, object, enabled, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	assertVersionRead(suspended, s3.Null)
 }
 
 // TestBucketPolicyCrossUser checks a grant to another user scoped by a policy

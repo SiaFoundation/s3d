@@ -98,7 +98,7 @@ type UploadState struct {
 	Completed bool
 
 	// VersioningEnabled reports whether bucket versioning was enabled when the
-	// upload was initiated.
+	// active upload was initiated.
 	VersioningEnabled bool
 
 	// VersionID and Versioned are those of the completed object, as on
@@ -591,13 +591,13 @@ func (s *s3) addUploadPart(w http.ResponseWriter, r *http.Request, access *bucke
 // upload decides, against the existing tags of the upload or of the version
 // serving it.
 func (a *bucketAccess) assertPartAllowed(object string, upload *UploadState) error {
-	action := actionGetObject
 	version := NoVersion()
-	if upload.VersioningEnabled {
+	if upload.Completed && upload.Versioned {
+		version = SpecificVersion(upload.VersionID)
+	}
+	action := readAction(version)
+	if !upload.Completed && upload.VersioningEnabled {
 		action = actionGetObjectVersion
-		if upload.Completed && upload.Versioned {
-			version = SpecificVersion(upload.VersionID)
-		}
 	}
 	if err := a.assertVersionAllowed(action, object, version, upload.Tags, nil); err != nil {
 		return err
@@ -628,14 +628,14 @@ func (s *s3) getPart(w http.ResponseWriter, r *http.Request, access *bucketAcces
 
 	upload, err := s.backend.HeadUpload(r.Context(), access.bucketID, object, uploadID)
 	if err != nil {
-		return access.hideMissingPart(err, object)
+		return access.hideMissingUpload(err, object)
 	} else if err := access.assertPartAllowed(object, upload); err != nil {
 		return err
 	}
 
 	part, err := s.backend.GetPart(r.Context(), access.bucketID, object, uploadID, *partNumber, parseRangeHeader(r.Header.Get("Range")))
 	if err != nil {
-		return access.hideMissingPart(err, object)
+		return err
 	}
 	defer part.Body.Close()
 
