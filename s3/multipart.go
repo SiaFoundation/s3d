@@ -660,14 +660,7 @@ func (s *s3) getPart(w http.ResponseWriter, r *http.Request, access *bucketAcces
 	w.Header().Set("ETag", FormatETag(part.ContentMD5[:], 0))
 	w.Header().Set("Content-Type", defaultObjectContentType)
 	w.Header().Set("x-amz-storage-class", "STANDARD")
-	w.Header().Set("Accept-Ranges", "bytes")
-	if part.Range != nil {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", part.Range.Start, part.Range.Start+part.Range.Length-1, part.Size))
-		w.Header().Set("Content-Length", strconv.FormatInt(part.Range.Length, 10))
-		w.WriteHeader(http.StatusPartialContent)
-	} else {
-		w.Header().Set("Content-Length", strconv.FormatInt(part.Size, 10))
-	}
+	writeRangeHeaders(w, part.Range, part.Size)
 
 	body := newErrTrackingReader(part.Body)
 	if _, err := io.Copy(w, body); err != nil {

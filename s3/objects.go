@@ -1861,16 +1861,19 @@ func writeGetOrHeadObjectHeaders(obj *Object, w http.ResponseWriter, r *http.Req
 
 	writeObjectLockHeaders(w.Header(), obj.ObjectLock)
 
+	writeRangeHeaders(w, obj.Range, obj.Size)
+	return nil
+}
+
+func writeRangeHeaders(w http.ResponseWriter, r *ObjectRange, size int64) {
 	w.Header().Set("Accept-Ranges", "bytes")
-	if obj.Range != nil {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", obj.Range.Start, obj.Range.Start+obj.Range.Length-1, obj.Size))
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Range.Length))
+	if r != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", r.Start, r.Start+r.Length-1, size))
+		w.Header().Set("Content-Length", strconv.FormatInt(r.Length, 10))
 		w.WriteHeader(http.StatusPartialContent)
 	} else {
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}
-
-	return nil
 }
 
 // errTrackingReader is the interface returned by [newErrTrackingReader]: an
