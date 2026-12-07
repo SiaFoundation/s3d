@@ -148,19 +148,7 @@ type Part struct {
 // MultipartUpload is the upload a multipart upload ID addresses, or the version
 // it completed into.
 type MultipartUpload struct {
-	// Completed reports whether the upload completed into a version.
-	Completed bool
-
-	// VersioningEnabled reports whether bucket versioning was enabled when the
-	// upload was initiated.
-	VersioningEnabled bool
-
-	// Versioned and VersionID describe the completed version as on [Object].
-	Versioned bool
-	VersionID string
-
-	// Tags are the version's tags, or the upload's while it is active.
-	Tags s3.TagSet
+	s3.UploadState
 
 	// Directory is the upload directory holding the part files, nil once the
 	// completed version is pinned.

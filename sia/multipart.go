@@ -415,8 +415,7 @@ func (s *Sia) HeadUpload(ctx context.Context, bucket s3.BucketID, object string,
 	if err != nil {
 		return nil, err
 	}
-	state := uploadState(upload)
-	return &state, nil
+	return &upload.UploadState, nil
 }
 
 // GetPart reads the part a multipart upload ID and part number address, from
@@ -476,7 +475,7 @@ func (s *Sia) GetPart(ctx context.Context, bucket s3.BucketID, object string, up
 // partResult is the stored part as the S3 API reports it.
 func partResult(part *objects.MultipartPart, rnge *s3.ObjectRange, body io.ReadCloser) *s3.GetPartResult {
 	res := &s3.GetPartResult{
-		UploadState: uploadState(&part.MultipartUpload),
+		UploadState: part.UploadState,
 		Body:        body,
 		ContentMD5:  part.ContentMD5,
 		Range:       rnge,
@@ -486,17 +485,6 @@ func partResult(part *objects.MultipartPart, rnge *s3.ObjectRange, body io.ReadC
 		res.Checksum = &s3.RequestChecksum{Algorithm: part.ChecksumAlgorithm.HeaderSuffix(), Sum: part.Checksum}
 	}
 	return res
-}
-
-// uploadState is the stored upload as the S3 API authorizes against it.
-func uploadState(upload *objects.MultipartUpload) s3.UploadState {
-	return s3.UploadState{
-		Completed:         upload.Completed,
-		VersioningEnabled: upload.VersioningEnabled,
-		Versioned:         upload.Versioned,
-		VersionID:         upload.VersionID,
-		Tags:              upload.Tags,
-	}
 }
 
 // openPart opens the part file under the upload directory and holds the
