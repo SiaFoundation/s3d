@@ -213,7 +213,7 @@ func (s *MemorySDK) Download(_ context.Context, obj *sdk.Object, rnge *s3.Object
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// SetEvents replaces the events returned by ObjectEvents.
+// SetEvents replaces the events returned by the event listings.
 func (s *MemorySDK) SetEvents(events []sdk.ObjectEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,7 +522,7 @@ func (s *MemorySDK) SetPinHook(fn func(obj *sdk.Object)) {
 	s.pinHook = fn
 }
 
-// SetEventsError configures the error returned by future ObjectEvents calls.
+// SetEventsError configures the error returned by future event listing calls.
 // Pass nil to restore the default behavior.
 func (s *MemorySDK) SetEventsError(err error) {
 	s.mu.Lock()
