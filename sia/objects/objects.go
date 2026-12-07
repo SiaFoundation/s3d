@@ -165,7 +165,6 @@ type MultipartUpload struct {
 	// Directory is the upload directory holding the part files, nil once the
 	// completed version is pinned.
 	Directory *string
-	SiaObject *SiaObject
 
 	// ChecksumAlgorithm is the upload's additional checksum algorithm, empty
 	// when it has none.
@@ -176,6 +175,7 @@ type MultipartUpload struct {
 type MultipartPart struct {
 	MultipartUpload
 	Part
+	SiaObject *SiaObject
 
 	// Offset is the part's position in the completed version.
 	Offset int64

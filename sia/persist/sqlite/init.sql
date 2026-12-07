@@ -102,7 +102,6 @@ CREATE TABLE objects (
     object_lock_legal_hold TEXT NOT NULL DEFAULT '' CHECK (object_lock_legal_hold IN ('', 'ON', 'OFF')), -- '' means never set
     noncurrent_at INTEGER, -- set when a version stops being current, which is when its successor was written
     upload_id BLOB, -- the multipart upload the version completed from, set only when GetPart may address its parts
-    upload_versioning_enabled INTEGER CHECK (upload_versioning_enabled IN (FALSE, TRUE)) CHECK ((upload_id IS NULL) = (upload_versioning_enabled IS NULL)), -- bucket versioning when that upload was initiated
     -- non-empty objects must have a filename, a sia_object_id, or both (between uploading and pinning)
     CHECK ((size = 0 AND filename IS NULL AND sia_object_id IS NULL) OR (size > 0 AND (filename IS NOT NULL OR sia_object_id IS NOT NULL))),
     CHECK (is_delete_marker IN (FALSE, TRUE)),

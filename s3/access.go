@@ -108,6 +108,12 @@ func (s *s3) authorize(r *http.Request, caller *auth.Caller, bucket, object stri
 		// addressed version supplies its keys
 		err = access.assertAnyAllowedInBucket(op.action)
 	case op.partRead:
+		// a presigned URL carries the owner hoisted into its query in lower case
+		for _, owner := range slices.Concat(r.Header.Values("X-Amz-Expected-Bucket-Owner"), r.URL.Query()["x-amz-expected-bucket-owner"]) {
+			if owner != access.owner.ID {
+				return nil, s3errs.ErrAccessDenied
+			}
+		}
 		err = access.assertAnyAllowedInBucket(actionGetObject, actionGetObjectVersion)
 	case isObjectAction(op.action) && access.usesExistingTags(op.action):
 		// the handler checks the read against the existing tags of the
@@ -381,12 +387,12 @@ func (a *bucketAccess) assertListAllowed(object string) error {
 	return a.check(requestContext, actionListBucket, bucketARN(a.bucket))
 }
 
-// hideMissingPart is [bucketAccess.hideMissing] for a missing upload or part,
+// hideMissingUpload is [bucketAccess.hideMissing] for a missing upload,
 // which only a caller that some existing tags could allow to read the key is
 // told about. An upload ID is unguessable, so a read of the key gates it rather
 // than a listing of the bucket.
-func (a *bucketAccess) hideMissingPart(err error, object string) error {
-	if errors.Is(err, s3errs.ErrNoSuchUpload) || errors.Is(err, s3errs.ErrNoSuchPart) {
+func (a *bucketAccess) hideMissingUpload(err error, object string) error {
+	if errors.Is(err, s3errs.ErrNoSuchUpload) {
 		if a.assertObjectCouldBeAllowed(actionGetObject, object) != nil && a.assertObjectCouldBeAllowed(actionGetObjectVersion, object) != nil {
 			return s3errs.ErrAccessDenied
 		}
