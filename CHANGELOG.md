@@ -1,3 +1,50 @@
+## 0.3.1-beta.0 (2026-12-09)
+
+### Features
+
+- Added GetObjectAttributes
+- Added GetPart
+
+#### Expose snapshot metrics on the admin API's Prometheus endpoint
+
+`/prometheus` now also reports the number of database snapshots, whether the listing is synced with the Sia network, and the time and object count of the latest snapshot.
+
+#### Tag objects on upload and copy
+
+PutObject, CreateMultipartUpload and POST Object forms now accept tags, which
+require `s3:PutObjectTagging`. CopyObject keeps the source's tags, or replaces
+them when `x-amz-tagging-directive` is `REPLACE`, and GET and HEAD report
+`x-amz-tagging-count` to callers allowed to read the tags.
+
+#### Support tag policy conditions and lifecycle tag filters
+
+Bucket policies can now condition object actions on `s3:ExistingObjectTag/<key>`,
+`s3:RequestObjectTag/<key>` and `s3:RequestObjectTagKeys`, and lifecycle
+expiration rules can filter on tags.
+
+### Fixes
+
+- Clearer errors from the CLI commands that use the admin API
+- Delete a batch of objects in one transaction
+- Clean up logging when s3d gets shut down during upload
+- Fixed multipart uploads from mc and other minio-go clients
+- Save the data directory given to the config wizard as an absolute path
+- Serve an object's metadata and body from the same version
+- Report the bucket region on HeadBucket
+- Serve read only store queries from a pool of read only connections
+- Improve the snapshot restore flow and documentation
+- Faster snapshot listing during restore
+- Enable the sqlite driver's prepared statement cache
+
+#### Correct the compatibility table
+
+The README now lists bucket and object tagging as supported and describes
+the actual bucket policy and lifecycle tag filter limitations.
+
+#### Improved concurrent database performance
+
+Disabled SQLite memory statistics tracking, which serialized concurrent queries on a global mutex.
+
 ## 0.3.0 (2026-11-12)
 
 ### Breaking Changes
