@@ -306,7 +306,8 @@ Enter a snapshot number, then the directory for the restored database. A
 relative path starts in the data directory, and pressing Enter selects
 `restored` inside it.
 Restoring by Sia object ID requires a destination. Append
-`--out <directory> <sia-object-id>` to the command.
+`--out <directory> <sia-object-id>` to the command. A relative `--out`
+starts in the current directory.
 
 Change into the restored directory and apply any `S3D_CONFIG_FILE` and
 `S3D_DATA_DIR` settings printed by restore. If there is no `s3d.yml` in

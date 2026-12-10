@@ -65,10 +65,10 @@ every object in the account, so it takes longer the more you have stored.
 Supply a Sia object ID and --out to fetch the snapshot directly. The object ID
 is printed when a snapshot is created and by 'snapshots list'.
 
-Choose an empty folder or a path for a new folder. At the prompt a relative
-path starts in the data directory and an empty answer selects its restored
-folder. A relative --out starts in the current directory. If s3d finds an
-existing config file, it offers to copy it into that folder.`
+Choose an empty folder or a path for a new folder. If s3d finds an existing
+config file, it offers to copy it into that folder. At the prompt a relative
+path starts in the configured data directory and an empty answer selects
+restored inside it. A relative --out starts in the current directory.`
 
 	snapshotsScheduleUsage = `Usage: s3d snapshots schedule [command]
 
@@ -418,6 +418,16 @@ func prepareRestoreDir(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
+	}
+	dataDir, err := filepath.Abs(cfg.Directory)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(dataDir, abs); err == nil {
+		top, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if strings.EqualFold(top, sia.TmpDirectory) || strings.EqualFold(top, sia.UploadsDirectory) {
+			return "", fmt.Errorf("s3d clears %s on startup, restore into another directory", filepath.Join(dataDir, top))
+		}
 	}
 	entries, err := os.ReadDir(abs)
 	if errors.Is(err, os.ErrNotExist) {
