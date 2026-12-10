@@ -302,7 +302,9 @@ s3d snapshots restore
 ```
 
 `s3d snapshots restore` lists the snapshots on Sia by date, newest first.
-Enter a snapshot number, then the directory where s3d should save the database.
+Enter a snapshot number, then the directory for the restored database. A
+relative path starts in the data directory, and pressing Enter selects
+`restored` inside it.
 Restoring by Sia object ID requires a destination. Append
 `--out <directory> <sia-object-id>` to the command.
 
