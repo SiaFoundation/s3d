@@ -235,6 +235,7 @@ type Store interface {
 	AllFilenames() ([]string, error)
 	CopyObject(srcBucket s3.BucketID, srcName string, srcVersion s3.VersionRequest, dstBucket s3.BucketID, dstName string, opts s3.CopyObjectOptions) (*s3.CopyObjectResult, objects.OrphanedFile, error)
 	CreateBucket(accessKeyID, name string, objectLock bool) error
+	CreateBucketForUser(userName, name string, objectLock bool) error
 	DeleteBucket(bucket s3.BucketID) error
 	DeleteObject(bucket s3.BucketID, objectID s3.ObjectID, bypass bool) (string, bool, objects.OrphanedFile, error)
 	DeleteObjects(bucket s3.BucketID, objectIDs []s3.ObjectID, bypass bool) ([]objects.DeleteResult, error)
@@ -242,6 +243,8 @@ type Store interface {
 	GetObjectWithTags(bucket s3.BucketID, object string, version s3.VersionRequest, partNumber *int32) (*objects.Object, error)
 	DiskUsage() (uint64, error)
 	BucketAccessInfo(name string) (s3.BucketAccessInfo, error)
+	AdminBucket(name string) (s3.AdminBucket, error)
+	ListAllBuckets() ([]s3.AdminBucket, error)
 	GetBucketVersioning(bucket s3.BucketID) (string, error)
 	PutBucketVersioning(bucket s3.BucketID, status string) error
 	GetBucketObjectLockConfiguration(bucket s3.BucketID) (s3.ObjectLockConfiguration, error)

@@ -9,6 +9,10 @@ import (
 	"github.com/SiaFoundation/s3d/s3/s3errs"
 )
 
+const adminBucketQuery = `SELECT b.name, u.name, b.created_at, b.versioning_status, b.object_lock_enabled, b.policy != ''
+	FROM buckets b
+	INNER JOIN users u ON u.id = b.user_id`
+
 // CreateBucket creates a new bucket owned by the user associated with the
 // given access key. objectLock also enables versioning.
 func (s *Store) CreateBucket(accessKeyID, name string, objectLock bool) error {
@@ -17,32 +21,22 @@ func (s *Store) CreateBucket(accessKeyID, name string, objectLock bool) error {
 		if err != nil {
 			return err
 		}
+		return insertBucket(tx, uid, name, objectLock)
+	})
+}
 
-		versioning := ""
-		if objectLock {
-			versioning = s3.VersioningStatusEnabled
-		}
-
-		res, err := tx.Exec(`INSERT INTO buckets (name, created_at, user_id, versioning_status, object_lock_enabled)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name) DO NOTHING`,
-			name, sqlTime(time.Now()), uid, versioning, objectLock)
-		if err != nil {
+// CreateBucketForUser creates a new bucket owned by the user with the given
+// name, matched regardless of case. objectLock also enables versioning.
+func (s *Store) CreateBucketForUser(userName, name string, objectLock bool) error {
+	return s.transaction(func(tx *txn) error {
+		var uid int64
+		err := tx.QueryRow("SELECT id FROM users WHERE name = $1 COLLATE NOCASE", userName).Scan(&uid)
+		if errors.Is(err, sql.ErrNoRows) {
+			return s3.ErrUserNotFound
+		} else if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		} else if n == 0 {
-			// bucket already exists, check ownership
-			var ownerID int64
-			if err := tx.QueryRow("SELECT user_id FROM buckets WHERE name = $1", name).Scan(&ownerID); err != nil {
-				return err
-			} else if ownerID == uid {
-				return s3errs.ErrBucketAlreadyOwnedByYou
-			}
-			return s3errs.ErrBucketAlreadyExists
-		}
-		return nil
+		return insertBucket(tx, uid, name, objectLock)
 	})
 }
 
@@ -100,6 +94,42 @@ func (s *Store) ListBuckets(accessKeyID string) ([]s3.BucketInfo, error) {
 		return rows.Err()
 	})
 	return buckets, err
+}
+
+// ListAllBuckets lists the buckets of every user, sorted by name.
+func (s *Store) ListAllBuckets() ([]s3.AdminBucket, error) {
+	buckets := []s3.AdminBucket{}
+	err := s.readTransaction(func(tx *txn) error {
+		buckets = buckets[:0] // reuse same slice if transaction retries
+
+		rows, err := tx.Query(adminBucketQuery + ` ORDER BY b.name ASC`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			bucket, err := scanAdminBucket(rows)
+			if err != nil {
+				return err
+			}
+			buckets = append(buckets, bucket)
+		}
+		return rows.Err()
+	})
+	return buckets, err
+}
+
+// AdminBucket returns the bucket with the given name and its owner.
+func (s *Store) AdminBucket(name string) (bucket s3.AdminBucket, err error) {
+	err = s.readTransaction(func(tx *txn) error {
+		bucket, err = scanAdminBucket(tx.QueryRow(adminBucketQuery+` WHERE b.name = $1`, name))
+		if errors.Is(err, sql.ErrNoRows) {
+			return s3errs.ErrNoSuchBucket
+		}
+		return err
+	})
+	return
 }
 
 // GetBucketVersioning returns the versioning status of the bucket. The status
@@ -191,6 +221,39 @@ func (s *Store) BucketAccessInfo(name string) (info s3.BucketAccessInfo, err err
 		info.Owner = &s3.UserInfo{ID: owner, DisplayName: owner}
 		return nil
 	})
+	return
+}
+
+func insertBucket(tx *txn, uid int64, name string, objectLock bool) error {
+	versioning := ""
+	if objectLock {
+		versioning = s3.VersioningStatusEnabled
+	}
+
+	res, err := tx.Exec(`INSERT INTO buckets (name, created_at, user_id, versioning_status, object_lock_enabled)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name) DO NOTHING`,
+		name, sqlTime(time.Now()), uid, versioning, objectLock)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	} else if n == 0 {
+		// bucket already exists, check ownership
+		var ownerID int64
+		if err := tx.QueryRow("SELECT user_id FROM buckets WHERE name = $1", name).Scan(&ownerID); err != nil {
+			return err
+		} else if ownerID == uid {
+			return s3errs.ErrBucketAlreadyOwnedByYou
+		}
+		return s3errs.ErrBucketAlreadyExists
+	}
+	return nil
+}
+
+func scanAdminBucket(s scanner) (bucket s3.AdminBucket, err error) {
+	err = s.Scan(&bucket.Name, &bucket.Owner, (*sqlTime)(&bucket.CreatedAt), &bucket.Versioning, &bucket.ObjectLockEnabled, &bucket.HasPolicy)
 	return
 }
 

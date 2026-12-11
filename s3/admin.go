@@ -102,6 +102,33 @@ type AdminBackend interface {
 	// ListAccessKeys returns the access keys of the given user, or of every
 	// user when userName is nil.
 	ListAccessKeys(ctx context.Context, userName *string) ([]AccessKeyMetadata, error)
+
+	// ListAllBuckets returns the buckets of every user, sorted by name.
+	ListAllBuckets(ctx context.Context) ([]AdminBucket, error)
+
+	// AdminBucket returns the bucket with the given name.
+	//
+	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
+	AdminBucket(ctx context.Context, name string) (AdminBucket, error)
+
+	// CreateBucketForUser creates a bucket owned by the given user. Object lock
+	// also enables versioning.
+	//
+	// - If the bucket name is invalid, [ErrInvalidBucketName] must be returned.
+	//
+	// - If the user does not exist, [ErrUserNotFound] must be returned.
+	//
+	// - If the bucket exists and is owned by the user,
+	//   [ErrBucketAlreadyOwnedByYou] must be returned. If it is owned by another
+	//   user, [ErrBucketAlreadyExists] must be returned.
+	CreateBucketForUser(ctx context.Context, req CreateBucketRequest) error
+
+	// DeleteBucketByName deletes the bucket with the given name.
+	//
+	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
+	//
+	// - If the bucket is not empty, [ErrBucketNotEmpty] must be returned.
+	DeleteBucketByName(ctx context.Context, name string) error
 }
 
 // Snapshot describes a database snapshot uploaded to Sia. It is returned by the
@@ -182,6 +209,23 @@ type AccessKey struct {
 type AccessKeyMetadata struct {
 	AccessKeyID string `json:"accessKeyID"`
 	UserName    string `json:"userName"`
+}
+
+// AdminBucket describes a bucket and the user that owns it.
+type AdminBucket struct {
+	Name              string    `json:"name"`
+	Owner             string    `json:"owner"`
+	CreatedAt         time.Time `json:"createdAt"`
+	Versioning        string    `json:"versioning"`
+	ObjectLockEnabled bool      `json:"objectLockEnabled"`
+	HasPolicy         bool      `json:"hasPolicy"`
+}
+
+// CreateBucketRequest describes a bucket to create on behalf of a user.
+type CreateBucketRequest struct {
+	Name              string `json:"name"`
+	Owner             string `json:"owner"`
+	ObjectLockEnabled bool   `json:"objectLock"`
 }
 
 // CreateUserRequest is the request body of the [POST] /users endpoint.
