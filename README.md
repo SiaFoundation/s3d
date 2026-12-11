@@ -401,6 +401,10 @@ AWS Signature V4 exclusively. SigV4A is not implemented. Supported
 (`s3.example.com/bucket/object`) and virtual-hosted-style
 (`bucket.s3.example.com/object`) addressing are supported.
 
+Bucket owners can set CORS rules with `PutBucketCors` to allow specific browser
+origins, methods, and headers. Buckets without a CORS configuration keep the
+permissive default, which allows any origin.
+
 Bucket lifecycle configuration supports `AbortIncompleteMultipartUpload` rules,
 `Expiration` of the current version, `NoncurrentVersionExpiration` of older
 versions, and `ExpiredObjectDeleteMarker` for a delete marker left as the last

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -85,6 +86,156 @@ func (r CORSRule) validate() error {
 		}
 	}
 	return nil
+}
+
+func matchCORSPattern(pattern, value string) bool {
+	prefix, suffix, wildcard := strings.Cut(pattern, "*")
+	if !wildcard {
+		return pattern == value
+	}
+	return len(value) >= len(prefix)+len(suffix) && strings.HasPrefix(value, prefix) && strings.HasSuffix(value, suffix)
+}
+
+func (c CORSConfiguration) match(origin, method string, headers []string) (*CORSRule, string) {
+	for i := range c.Rules {
+		rule := &c.Rules[i]
+		if !slices.Contains(rule.AllowedMethods, method) || !rule.allowsHeaders(headers) {
+			continue
+		}
+		for _, pattern := range rule.AllowedOrigins {
+			if pattern == "*" {
+				return rule, "*"
+			} else if matchCORSPattern(pattern, origin) {
+				return rule, origin
+			}
+		}
+	}
+	return nil, ""
+}
+
+func (r CORSRule) allowsHeaders(headers []string) bool {
+	for _, header := range headers {
+		header = strings.ToLower(header)
+		if !slices.ContainsFunc(r.AllowedHeaders, func(pattern string) bool {
+			return matchCORSPattern(strings.ToLower(pattern), header)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+func corsRequestHeaders(values []string) ([]string, bool) {
+	if len(values) == 0 {
+		return nil, true
+	}
+	const tokenChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~"
+	headers := strings.Split(strings.Join(values, ","), ",")
+	for i, header := range headers {
+		header = strings.Trim(header, " \t")
+		if header == "" || strings.Trim(header, tokenChars) != "" {
+			return nil, false
+		}
+		headers[i] = header
+	}
+	return headers, true
+}
+
+func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		preflight := r.Method == http.MethodOptions
+		var bucket string
+		if origin != "" || preflight {
+			var ok bool
+			if bucket, ok = s.bucketFromHost(r.Host); !ok {
+				bucket, _, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+			}
+		}
+		if origin == "" {
+			w.Header().Add("Vary", "Origin")
+			if preflight && bucket != "" {
+				writeErrorResponse(w, r, s3errs.ErrInvalidRequest)
+				return
+			}
+			handler.ServeHTTP(w, r)
+			return
+		}
+
+		var config *CORSConfiguration
+		if bucket != "" {
+			var err error
+			config, err = s.backend.BucketCORSConfiguration(r.Context(), bucket)
+			if err != nil {
+				s.logger.Warn("failed to read bucket CORS configuration", zap.String("bucket", bucket), zap.Error(err))
+				if preflight {
+					writeErrorResponse(w, r, s3errs.ErrInternalError)
+					return
+				}
+				handler.ServeHTTP(w, r)
+				return
+			}
+		}
+		if config == nil {
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, HEAD")
+			// the "*" wildcard does not authorize the Authorization header used
+			// by AWS SigV4 signing, so it must be listed explicitly.
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, *")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+			if preflight {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			handler.ServeHTTP(w, r)
+			return
+		}
+
+		method := r.Method
+		var headers []string
+		if preflight {
+			w.Header().Add("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method")
+			method = r.Header.Get("Access-Control-Request-Method")
+			if method == "" {
+				writeErrorResponse(w, r, s3errs.ErrInvalidRequest)
+				return
+			}
+			var ok bool
+			headers, ok = corsRequestHeaders(r.Header.Values("Access-Control-Request-Headers"))
+			if !ok {
+				writeErrorResponse(w, r, s3errs.ErrCORSForbidden)
+				return
+			}
+		} else {
+			w.Header().Add("Vary", "Origin")
+		}
+
+		rule, allowOrigin := config.match(origin, method, headers)
+		if rule != nil {
+			w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+			w.Header().Set("Access-Control-Allow-Methods", strings.Join(rule.AllowedMethods, ", "))
+			if len(headers) != 0 {
+				w.Header().Set("Access-Control-Allow-Headers", strings.Join(headers, ", "))
+			}
+			if len(rule.ExposeHeaders) != 0 {
+				w.Header().Set("Access-Control-Expose-Headers", strings.Join(rule.ExposeHeaders, ", "))
+			}
+			if rule.MaxAgeSeconds != nil {
+				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(*rule.MaxAgeSeconds))
+			}
+		}
+		if preflight {
+			if rule == nil {
+				writeErrorResponse(w, r, s3errs.ErrCORSForbidden)
+			} else {
+				w.WriteHeader(http.StatusOK)
+			}
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // routeBucketCORS routes the ?cors bucket subresource.

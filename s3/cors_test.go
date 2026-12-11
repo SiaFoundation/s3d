@@ -1,6 +1,9 @@
 package s3_test
 
 import (
+	"context"
+	"encoding/xml"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +18,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"go.uber.org/zap/zaptest"
 )
+
+type corsLookupBackend struct {
+	s3.Backend
+	calls int
+	err   error
+}
+
+func (b *corsLookupBackend) BucketCORSConfiguration(ctx context.Context, bucket string) (*s3.CORSConfiguration, error) {
+	b.calls++
+	if b.err != nil {
+		return nil, b.err
+	}
+	return b.Backend.BucketCORSConfiguration(ctx, bucket)
+}
 
 func TestCORS(t *testing.T) {
 	backend, _ := testutil.NewBackend(t)
@@ -182,4 +199,212 @@ func TestBucketCORSValidation(t *testing.T) {
 	if err := putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 255)) })); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestBucketCORSMiddleware(t *testing.T) {
+	const bucket = "cors-bucket"
+	const unconfigured = "unconfigured-bucket"
+	const origin = "https://app.example"
+	const bucketURL = "http://localhost/" + bucket
+	backend, _ := testutil.NewBackend(t)
+	tester := testutil.NewTester(t, testutil.WithBackend(backend))
+	for _, name := range []string{bucket, unconfigured} {
+		if err := tester.CreateBucket(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := tester.Client()
+	if _, err := client.PutBucketPolicy(t.Context(), &service.PutBucketPolicyInput{
+		Bucket: aws.String(bucket),
+		Policy: aws.String(`{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"arn:aws:s3:::` + bucket + `"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PutBucketCors(t.Context(), &service.PutBucketCorsInput{
+		Bucket: aws.String(bucket),
+		CORSConfiguration: &types.CORSConfiguration{CORSRules: []types.CORSRule{
+			{
+				AllowedOrigins: []string{origin, "https://app-*.example"},
+				AllowedMethods: []string{http.MethodGet, http.MethodPut},
+				AllowedHeaders: []string{"X-Amz-*", "Content-Type"},
+				ExposeHeaders:  []string{"ETag"},
+				MaxAgeSeconds:  aws.Int32(60),
+			},
+			{
+				AllowedOrigins: []string{origin},
+				AllowedMethods: []string{http.MethodPut},
+				AllowedHeaders: []string{"*"},
+				ExposeHeaders:  []string{"X-Other"},
+			},
+			{
+				AllowedOrigins: []string{"*"},
+				AllowedMethods: []string{http.MethodHead},
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wrapped := &corsLookupBackend{Backend: backend}
+	handler := s3.New(wrapped, s3.WithLogger(zaptest.NewLogger(t)))
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	preflight := func(target, origin, method string) *http.Request {
+		req := httptest.NewRequest(http.MethodOptions, target, nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if method != "" {
+			req.Header.Set("Access-Control-Request-Method", method)
+		}
+		return req
+	}
+	assertError := func(t *testing.T, rec *httptest.ResponseRecorder, want s3errs.Error) {
+		t.Helper()
+		var resp s3.ErrorResponse
+		if rec.Code != want.HTTPStatus {
+			t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body)
+		} else if err := xml.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		} else if resp.Code != want.Code {
+			t.Fatal("unexpected code", resp.Code)
+		}
+	}
+	assertNoCORS := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		for name := range rec.Header() {
+			if strings.HasPrefix(name, "Access-Control-") {
+				t.Fatal("unexpected CORS header", name)
+			}
+		}
+	}
+
+	t.Run("PreflightMatch", func(t *testing.T) {
+		req := preflight(bucketURL+"/object", origin, http.MethodPut)
+		req.Header.Set("Access-Control-Request-Headers", "x-AMZ-date, Content-Type")
+		rec := serve(req)
+		if rec.Code != http.StatusOK {
+			t.Fatal("unexpected status", rec.Code)
+		}
+		for name, want := range map[string]string{
+			"Access-Control-Allow-Origin":   origin,
+			"Access-Control-Allow-Methods":  "GET, PUT",
+			"Access-Control-Allow-Headers":  "x-AMZ-date, Content-Type",
+			"Access-Control-Expose-Headers": "ETag",
+			"Access-Control-Max-Age":        "60",
+			"Vary":                          "Origin, Access-Control-Request-Headers, Access-Control-Request-Method",
+		} {
+			if got := rec.Header().Get(name); got != want {
+				t.Fatalf("%s = %q, want %q", name, got, want)
+			}
+		}
+	})
+	t.Run("PreflightMiss", func(t *testing.T) {
+		rec := serve(preflight(bucketURL, "https://evil.example", http.MethodPut))
+		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+		assertNoCORS(t, rec)
+	})
+	t.Run("MissingRequestMethod", func(t *testing.T) {
+		rec := serve(preflight(bucketURL, origin, ""))
+		assertError(t, rec, s3errs.ErrInvalidRequest)
+		assertNoCORS(t, rec)
+	})
+	t.Run("OptionsWithoutOrigin", func(t *testing.T) {
+		req := preflight(bucketURL+"/object", "", http.MethodGet)
+		rec := serve(req)
+		assertError(t, rec, s3errs.ErrInvalidRequest)
+		assertNoCORS(t, rec)
+	})
+	t.Run("ActualMiss", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, bucketURL, nil)
+		req.Header.Set("Origin", "https://evil.example")
+		rec := serve(req)
+		if rec.Code != http.StatusOK {
+			t.Fatal("unexpected status", rec.Code)
+		}
+		assertNoCORS(t, rec)
+	})
+	t.Run("UnconfiguredBucket", func(t *testing.T) {
+		rec := serve(preflight("http://localhost/"+unconfigured, origin, ""))
+		if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
+		}
+	})
+	t.Run("LookupError", func(t *testing.T) {
+		wrapped.err = errors.New("CORS lookup failed")
+		defer func() { wrapped.err = nil }()
+
+		rec := serve(preflight(bucketURL, origin, http.MethodGet))
+		assertError(t, rec, s3errs.ErrInternalError)
+		assertNoCORS(t, rec)
+
+		req := httptest.NewRequest(http.MethodGet, bucketURL, nil)
+		req.Header.Set("Origin", origin)
+		rec = serve(req)
+		if rec.Code != http.StatusOK {
+			t.Fatal("unexpected status", rec.Code)
+		}
+		assertNoCORS(t, rec)
+	})
+	t.Run("VirtualHostedPreflight", func(t *testing.T) {
+		req := preflight("http://"+bucket+".localhost:9000/object", origin, http.MethodGet)
+		rec := serve(req)
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != origin {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
+		} else if req.URL.Path != "/object" {
+			t.Fatal("unexpected path", req.URL.Path)
+		}
+	})
+	t.Run("AuthenticationErrorRetainsCORS", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, bucketURL, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 invalid")
+		rec := serve(req)
+		assertError(t, rec, s3errs.ErrInvalidRequest)
+		if rec.Header().Get("Access-Control-Allow-Origin") != origin {
+			t.Fatal("unexpected headers", rec.Header())
+		}
+	})
+	t.Run("WithoutOriginSkipsLookup", func(t *testing.T) {
+		before := wrapped.calls
+		rec := serve(httptest.NewRequest(http.MethodGet, bucketURL, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatal("unexpected status", rec.Code)
+		} else if got := wrapped.calls - before; got != 0 {
+			t.Fatal("unexpected CORS lookups", got)
+		}
+		assertNoCORS(t, rec)
+
+		serve(preflight(bucketURL, origin, http.MethodGet))
+		if got := wrapped.calls - before; got != 1 {
+			t.Fatal("unexpected CORS lookups", got)
+		}
+	})
+	t.Run("MalformedHeaderList", func(t *testing.T) {
+		req := preflight(bucketURL, origin, http.MethodPut)
+		req.Header.Set("Access-Control-Request-Headers", "content-type,,x-amz-date")
+		rec := serve(req)
+		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+		assertNoCORS(t, rec)
+	})
+	t.Run("MiddleOriginWildcard", func(t *testing.T) {
+		const matched = "https://app-preview.example"
+		rec := serve(preflight(bucketURL, matched, http.MethodPut))
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != matched {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
+		}
+
+		rec = serve(preflight(bucketURL, matched+".evil", http.MethodPut))
+		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+		assertNoCORS(t, rec)
+	})
+	t.Run("WildcardOrigin", func(t *testing.T) {
+		rec := serve(preflight(bucketURL, "https://other.example", http.MethodHead))
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
+		}
+	})
 }
