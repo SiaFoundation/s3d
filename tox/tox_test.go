@@ -188,7 +188,7 @@ func TestS3(t *testing.T) {
 			// request_obj_tag registers its X-Amz-Tagging hook on the owner's
 			// client and uploads with the alt client, so the tagged request is
 			// never sent.
-			"-k", "(not _acl or publicpolicy_acl_bucket_policy_status or nonpublicpolicy_acl_bucket_policy_status or get_tags_acl_public or put_tags_acl_public) and not multipart_reupload_checksum and not post_object and not _torrent and not cors and not lifecycle_expiration_tags and not lifecycle_expiration_versioned and not delete_marker_nonversioned and not delete_marker_expiration and not lifecycle_transition_set_invalid_date and not bucket_recreate_not_overriding and not bucket_list_return_data_versioning and not versioning_concurrent_multi_object_delete and not request_obj_tag and not put_obj_with_tags and not put_excess_tags",
+			"-k", "(not _acl or publicpolicy_acl_bucket_policy_status or nonpublicpolicy_acl_bucket_policy_status or get_tags_acl_public or put_tags_acl_public) and not multipart_reupload_checksum and not post_object and not _torrent and not cors_origin and not cors_presigned_url_non_preflight and not (cors_presigned and _v2) and not lifecycle_expiration_tags and not lifecycle_expiration_versioned and not delete_marker_nonversioned and not delete_marker_expiration and not lifecycle_transition_set_invalid_date and not bucket_recreate_not_overriding and not bucket_list_return_data_versioning and not versioning_concurrent_multi_object_delete and not request_obj_tag and not put_obj_with_tags and not put_excess_tags",
 		)
 	})
 
