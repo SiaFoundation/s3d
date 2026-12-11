@@ -539,8 +539,9 @@ data.
 | GetBucketLifecycle | ✓ | |
 | PutBucketLifecycle | ◐ | Storage class transitions are rejected, and tag and object-size filters cannot be used to abort uploads |
 | DeleteBucketLifecycle | ✓ | |
-| GetBucketCors | ✗ | |
-| PutBucketCors | ✗ | |
+| GetBucketCors | ✓ | |
+| PutBucketCors | ✓ | |
+| DeleteBucketCors | ✓ | |
 | GetBucketTagging | ✓ | |
 | PutBucketTagging | ◐ | Tag keys differing only in case are rejected |
 | DeleteBucketTagging | ✓ | |

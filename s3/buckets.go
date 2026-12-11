@@ -17,7 +17,6 @@ var unsupportedBucketSubresources = map[string]struct{}{
 	"acl":                 {},
 	"accelerate":          {},
 	"analytics":           {},
-	"cors":                {},
 	"encryption":          {},
 	"intelligent-tiering": {},
 	"inventory":           {},
@@ -43,6 +42,8 @@ func (s *s3) routeBucket(r *http.Request) (operation, error) {
 
 	// the subresources read or configure the bucket itself
 	switch {
+	case q.Has("cors"):
+		return s.routeBucketCORS(r)
 	case q.Has("lifecycle"):
 		return s.routeBucketLifecycle(r)
 	case q.Has("policy"):
