@@ -466,31 +466,31 @@ type (
 	//
 	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycleConfiguration.html
 	LifecycleConfiguration struct {
-		XMLName xml.Name `xml:"LifecycleConfiguration"`
+		XMLName xml.Name `xml:"LifecycleConfiguration" json:"-"`
 		// Xmlns is omitempty, unlike other messages, because the configuration
 		// is also marshaled for persistence, where the namespace attribute is
 		// left out.
-		Xmlns string          `xml:"xmlns,attr,omitempty"`
-		Rules []LifecycleRule `xml:"Rule"`
+		Xmlns string          `xml:"xmlns,attr,omitempty" json:"-"`
+		Rules []LifecycleRule `xml:"Rule" json:"rules"`
 	}
 
 	// LifecycleRule is a single lifecycle rule.
 	LifecycleRule struct {
-		ID     string `xml:"ID,omitempty"`
-		Status string `xml:"Status"`
+		ID     string `xml:"ID,omitempty" json:"id,omitempty"`
+		Status string `xml:"Status" json:"status"`
 		// Prefix is the deprecated rule-level prefix. Newer clients use Filter
 		// instead. At most one of Prefix and Filter may be set.
-		Prefix                         *string                         `xml:"Prefix,omitempty"`
-		Filter                         *LifecycleFilter                `xml:"Filter,omitempty"`
-		Expiration                     *LifecycleExpiration            `xml:"Expiration,omitempty"`
-		AbortIncompleteMultipartUpload *AbortIncompleteMultipartUpload `xml:"AbortIncompleteMultipartUpload,omitempty"`
+		Prefix                         *string                         `xml:"Prefix,omitempty" json:"prefix,omitempty"`
+		Filter                         *LifecycleFilter                `xml:"Filter,omitempty" json:"filter,omitempty"`
+		Expiration                     *LifecycleExpiration            `xml:"Expiration,omitempty" json:"expiration,omitempty"`
+		AbortIncompleteMultipartUpload *AbortIncompleteMultipartUpload `xml:"AbortIncompleteMultipartUpload,omitempty" json:"abortIncompleteMultipartUpload,omitempty"`
 		// The remaining actions are parsed only so they can be rejected during
 		// validation; dropping an action a client asked for would misrepresent
 		// the stored configuration.
-		Transitions                  []LifecycleUnsupportedAction `xml:"Transition,omitempty"`
-		NoncurrentVersionTransitions []LifecycleUnsupportedAction `xml:"NoncurrentVersionTransition,omitempty"`
+		Transitions                  []LifecycleUnsupportedAction `xml:"Transition,omitempty" json:"transitions,omitempty"`
+		NoncurrentVersionTransitions []LifecycleUnsupportedAction `xml:"NoncurrentVersionTransition,omitempty" json:"noncurrentVersionTransitions,omitempty"`
 
-		NoncurrentVersionExpiration *LifecycleNoncurrentVersionExpiration `xml:"NoncurrentVersionExpiration,omitempty"`
+		NoncurrentVersionExpiration *LifecycleNoncurrentVersionExpiration `xml:"NoncurrentVersionExpiration,omitempty" json:"noncurrentVersionExpiration,omitempty"`
 	}
 
 	// LifecycleUnsupportedAction marks the presence of a lifecycle action this
@@ -500,39 +500,39 @@ type (
 
 	// LifecycleFilter restricts the objects a rule applies to.
 	LifecycleFilter struct {
-		Prefix                *string               `xml:"Prefix,omitempty"`
-		Tag                   *Tag                  `xml:"Tag,omitempty"`
-		And                   *LifecycleAndOperator `xml:"And,omitempty"`
-		ObjectSizeGreaterThan *int64                `xml:"ObjectSizeGreaterThan,omitempty"`
-		ObjectSizeLessThan    *int64                `xml:"ObjectSizeLessThan,omitempty"`
+		Prefix                *string               `xml:"Prefix,omitempty" json:"prefix,omitempty"`
+		Tag                   *Tag                  `xml:"Tag,omitempty" json:"tag,omitempty"`
+		And                   *LifecycleAndOperator `xml:"And,omitempty" json:"and,omitempty"`
+		ObjectSizeGreaterThan *int64                `xml:"ObjectSizeGreaterThan,omitempty" json:"objectSizeGreaterThan,omitempty"`
+		ObjectSizeLessThan    *int64                `xml:"ObjectSizeLessThan,omitempty" json:"objectSizeLessThan,omitempty"`
 	}
 
 	// LifecycleAndOperator combines multiple filter predicates.
 	LifecycleAndOperator struct {
-		Prefix                *string `xml:"Prefix,omitempty"`
-		Tags                  TagSet  `xml:"Tag"`
-		ObjectSizeGreaterThan *int64  `xml:"ObjectSizeGreaterThan,omitempty"`
-		ObjectSizeLessThan    *int64  `xml:"ObjectSizeLessThan,omitempty"`
+		Prefix                *string `xml:"Prefix,omitempty" json:"prefix,omitempty"`
+		Tags                  TagSet  `xml:"Tag" json:"tags,omitempty"`
+		ObjectSizeGreaterThan *int64  `xml:"ObjectSizeGreaterThan,omitempty" json:"objectSizeGreaterThan,omitempty"`
+		ObjectSizeLessThan    *int64  `xml:"ObjectSizeLessThan,omitempty" json:"objectSizeLessThan,omitempty"`
 	}
 
 	// LifecycleNoncurrentVersionExpiration describes when noncurrent object
 	// versions expire.
 	LifecycleNoncurrentVersionExpiration struct {
-		NoncurrentDays          int  `xml:"NoncurrentDays,omitempty"`
-		NewerNoncurrentVersions *int `xml:"NewerNoncurrentVersions,omitempty"`
+		NoncurrentDays          int  `xml:"NoncurrentDays,omitempty" json:"noncurrentDays,omitempty"`
+		NewerNoncurrentVersions *int `xml:"NewerNoncurrentVersions,omitempty" json:"newerNoncurrentVersions,omitempty"`
 	}
 
 	// LifecycleExpiration describes when current object versions expire.
 	LifecycleExpiration struct {
-		Days                      int    `xml:"Days,omitempty"`
-		Date                      string `xml:"Date,omitempty"`
-		ExpiredObjectDeleteMarker *bool  `xml:"ExpiredObjectDeleteMarker,omitempty"`
+		Days                      int    `xml:"Days,omitempty" json:"days,omitempty"`
+		Date                      string `xml:"Date,omitempty" json:"date,omitempty"`
+		ExpiredObjectDeleteMarker *bool  `xml:"ExpiredObjectDeleteMarker,omitempty" json:"expiredObjectDeleteMarker,omitempty"`
 	}
 
 	// AbortIncompleteMultipartUpload describes when incomplete multipart
 	// uploads are aborted.
 	AbortIncompleteMultipartUpload struct {
-		DaysAfterInitiation int `xml:"DaysAfterInitiation"`
+		DaysAfterInitiation int `xml:"DaysAfterInitiation" json:"daysAfterInitiation"`
 	}
 )
 
@@ -573,36 +573,36 @@ type (
 	//
 	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLockConfiguration.html
 	ObjectLockConfiguration struct {
-		XMLName xml.Name `xml:"ObjectLockConfiguration"`
-		Xmlns   string   `xml:"xmlns,attr,omitempty"`
+		XMLName xml.Name `xml:"ObjectLockConfiguration" json:"-"`
+		Xmlns   string   `xml:"xmlns,attr,omitempty" json:"-"`
 		// ObjectLockEnabled is "Enabled", the only value AWS defines.
-		ObjectLockEnabled string `xml:"ObjectLockEnabled,omitempty"`
+		ObjectLockEnabled string `xml:"ObjectLockEnabled,omitempty" json:"objectLockEnabled,omitempty"`
 		// Rule holds the default retention and is absent when the bucket has
 		// none.
-		Rule *ObjectLockRule `xml:"Rule,omitempty"`
+		Rule *ObjectLockRule `xml:"Rule,omitempty" json:"rule,omitempty"`
 	}
 
 	// ObjectLockRule wraps a bucket's default retention.
 	ObjectLockRule struct {
-		DefaultRetention *DefaultRetention `xml:"DefaultRetention,omitempty"`
+		DefaultRetention *DefaultRetention `xml:"DefaultRetention,omitempty" json:"defaultRetention,omitempty"`
 	}
 
 	// DefaultRetention is the retention stamped on every new version written
 	// to the bucket unless the request carries its own.
 	DefaultRetention struct {
 		// Mode is "GOVERNANCE" or "COMPLIANCE".
-		Mode string `xml:"Mode,omitempty"`
+		Mode string `xml:"Mode,omitempty" json:"mode,omitempty"`
 		// Exactly one of Days and Years is set.
-		Days  *int `xml:"Days,omitempty"`
-		Years *int `xml:"Years,omitempty"`
+		Days  *int `xml:"Days,omitempty" json:"days,omitempty"`
+		Years *int `xml:"Years,omitempty" json:"years,omitempty"`
 		// DefaultEventHold is not supported and is only parsed to reject it.
-		DefaultEventHold *EventHoldDuration `xml:"DefaultEventHold,omitempty"`
+		DefaultEventHold *EventHoldDuration `xml:"DefaultEventHold,omitempty" json:"defaultEventHold,omitempty"`
 	}
 
 	// EventHoldDuration is an event hold duration in days or years.
 	EventHoldDuration struct {
-		Days  *int `xml:"Days,omitempty"`
-		Years *int `xml:"Years,omitempty"`
+		Days  *int `xml:"Days,omitempty" json:"days,omitempty"`
+		Years *int `xml:"Years,omitempty" json:"years,omitempty"`
 	}
 
 	// ObjectRetention is the retention on a single object version, used by
@@ -634,8 +634,8 @@ type (
 
 	// Tag is a case-sensitive S3 tag key and value.
 	Tag struct {
-		Key   string `xml:"Key"`
-		Value string `xml:"Value"`
+		Key   string `xml:"Key" json:"key"`
+		Value string `xml:"Value" json:"value"`
 	}
 
 	// TagSet is the complete set of tags attached to a bucket or object

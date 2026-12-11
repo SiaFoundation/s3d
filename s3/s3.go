@@ -616,8 +616,9 @@ func corsMiddleware(handler http.Handler) http.Handler {
 // backend.
 func NewAdmin(b AdminBackend, opts ...Option) http.Handler {
 	s3 := &s3{
-		admin:  b,
-		logger: zap.NewNop(),
+		admin:   b,
+		backend: b,
+		logger:  zap.NewNop(),
 	}
 	for _, opt := range opts {
 		opt(s3)
@@ -643,6 +644,22 @@ func NewAdmin(b AdminBackend, opts ...Option) http.Handler {
 		"POST /buckets":               s3.handleCreateBucket,
 		"GET /buckets/:name":          s3.handleGetBucket,
 		"DELETE /buckets/:name":       s3.handleDeleteBucket,
+
+		"GET /buckets/:name/policy":       s3.handleGetBucketPolicy,
+		"PUT /buckets/:name/policy":       s3.handlePutBucketPolicy,
+		"DELETE /buckets/:name/policy":    s3.handleDeleteBucketPolicy,
+		"GET /buckets/:name/lifecycle":    s3.handleGetBucketLifecycle,
+		"PUT /buckets/:name/lifecycle":    s3.handlePutBucketLifecycle,
+		"DELETE /buckets/:name/lifecycle": s3.handleDeleteBucketLifecycle,
+		"GET /buckets/:name/tags":         s3.handleGetBucketTagging,
+		"PUT /buckets/:name/tags":         s3.handlePutBucketTagging,
+		"DELETE /buckets/:name/tags":      s3.handleDeleteBucketTagging,
+		"GET /buckets/:name/versioning":   s3.handleGetBucketVersioning,
+		"PUT /buckets/:name/versioning":   s3.handlePutBucketVersioning,
+		"GET /buckets/:name/objectlock":   s3.handleGetBucketObjectLock,
+		"PUT /buckets/:name/objectlock":   s3.handlePutBucketObjectLock,
+		"GET /buckets/:name/objects":      s3.handleListBucketObjects,
+		"GET /buckets/:name/versions":     s3.handleListBucketVersions,
 	})
 }
 
