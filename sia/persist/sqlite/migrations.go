@@ -654,4 +654,12 @@ ALTER TABLE objects ADD COLUMN upload_id BLOB;
 CREATE UNIQUE INDEX objects_upload_id_idx ON objects(upload_id) WHERE upload_id IS NOT NULL;`)
 		return err
 	},
+	func(tx *txn, _ *zap.Logger) error {
+		_, err := tx.Exec(`CREATE TABLE bucket_cors_configurations (
+    bucket_id INTEGER PRIMARY KEY,
+    configuration TEXT NOT NULL,
+    FOREIGN KEY (bucket_id) REFERENCES buckets(id) ON DELETE CASCADE
+);`)
+		return err
+	},
 }

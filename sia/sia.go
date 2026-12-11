@@ -298,6 +298,11 @@ type Store interface {
 	ExpireNoncurrentVersions(bucket s3.BucketID, prefix string, sizeGreaterThan, sizeLessThan *int64, tags s3.TagSet, retain int, before time.Time, limit int) (int, []objects.OrphanedFile, error)
 	ExpireDeleteMarkers(bucket s3.BucketID, prefix string, before time.Time, limit int) (int, []objects.OrphanedFile, error)
 
+	PutBucketCORS(bucket s3.BucketID, config string) error
+	BucketCORS(bucket s3.BucketID) (string, error)
+	DeleteBucketCORS(bucket s3.BucketID) error
+	BucketCORSByName(name string) (string, bool, error)
+
 	Backup(ctx context.Context, destPath string) (int64, error)
 	DBVersion() int64
 
