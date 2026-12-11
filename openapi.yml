@@ -18,6 +18,8 @@ tags:
     description: System administration endpoints.
   - name: users
     description: User and access key management.
+  - name: buckets
+    description: Bucket management on behalf of users.
 paths:
   /prometheus:
     get:
@@ -321,6 +323,102 @@ paths:
           description: No access key with that ID exists.
         "500":
           description: The access key could not be deleted.
+  /buckets:
+    get:
+      tags:
+        - buckets
+      summary: List buckets
+      description: >
+        Returns the buckets of every user, sorted by name.
+
+      operationId: listBuckets
+      responses:
+        "200":
+          description: The buckets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminBucket"
+        "500":
+          description: The buckets could not be listed.
+    post:
+      tags:
+        - buckets
+      summary: Create a bucket
+      description: >
+        Creates a bucket owned by an existing user. Object lock also enables versioning.
+
+      operationId: createBucket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBucketRequest"
+      responses:
+        "200":
+          description: The bucket was created.
+        "400":
+          description: The request body could not be parsed, the owner is empty or invalid, or the bucket name is invalid.
+        "404":
+          description: No user with the owner's name exists.
+        "409":
+          description: A bucket with that name already exists, whoever owns it.
+        "500":
+          description: The bucket could not be created.
+  /buckets/{name}:
+    get:
+      tags:
+        - buckets
+      summary: Get a bucket
+      description: >
+        Returns a bucket and the user that owns it.
+
+      operationId: getBucket
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The name of the bucket.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The bucket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBucket"
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The bucket could not be loaded.
+    delete:
+      tags:
+        - buckets
+      summary: Delete a bucket
+      description: >
+        Deletes a bucket. A bucket that still holds objects cannot be deleted.
+
+      operationId: deleteBucket
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The name of the bucket to delete.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The bucket was deleted.
+        "404":
+          description: No bucket with that name exists.
+        "409":
+          description: The bucket is not empty.
+        "500":
+          description: The bucket could not be deleted.
 components:
   securitySchemes:
     basicAuth:
@@ -527,3 +625,40 @@ components:
         secretKey:
           type: string
           description: The secret key, between 32 and 128 characters. Generated when omitted together with accessKeyID.
+    AdminBucket:
+      type: object
+      properties:
+        name:
+          type: string
+          description: The name of the bucket.
+        owner:
+          type: string
+          description: The user that owns the bucket.
+        createdAt:
+          type: string
+          format: date-time
+          description: When the bucket was created.
+        versioning:
+          type: string
+          description: The versioning status of the bucket, empty when versioning was never configured.
+        objectLockEnabled:
+          type: boolean
+          description: Whether object lock is enabled on the bucket.
+        hasPolicy:
+          type: boolean
+          description: Whether the bucket has a policy.
+    CreateBucketRequest:
+      type: object
+      required:
+        - name
+        - owner
+      properties:
+        name:
+          type: string
+          description: The name of the bucket to create.
+        owner:
+          type: string
+          description: The user that will own the bucket.
+        objectLock:
+          type: boolean
+          description: Enables object lock, and with it versioning, on the bucket.

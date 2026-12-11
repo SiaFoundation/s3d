@@ -10,6 +10,7 @@ import (
 
 	"github.com/SiaFoundation/s3d/internal/prometheus"
 	"github.com/SiaFoundation/s3d/s3/auth"
+	"github.com/SiaFoundation/s3d/s3/s3errs"
 	"github.com/robfig/cron/v3"
 	"go.sia.tech/core/types"
 	"go.sia.tech/jape"
@@ -584,4 +585,65 @@ func (s *s3) handleDeleteAccessKey(jc jape.Context) {
 		return
 	}
 	jc.Check("failed to delete access key", err)
+}
+
+// handleListBuckets lists the buckets of every user.
+func (s *s3) handleListBuckets(jc jape.Context) {
+	buckets, err := s.admin.ListAllBuckets(jc.Request.Context())
+	if jc.Check("failed to list buckets", err) != nil {
+		return
+	}
+	jc.Encode(buckets)
+}
+
+// handleCreateBucket creates a bucket on behalf of a user.
+func (s *s3) handleCreateBucket(jc jape.Context) {
+	var req CreateBucketRequest
+	if jc.Decode(&req) != nil {
+		return
+	} else if req.Owner == "" {
+		jc.Error(errors.New("owner is required"), http.StatusBadRequest)
+		return
+	} else if err := auth.ValidateUserName(req.Owner); err != nil {
+		jc.Error(err, http.StatusBadRequest)
+		return
+	}
+
+	err := s.admin.CreateBucketForUser(jc.Request.Context(), req)
+	if errors.Is(err, s3errs.ErrInvalidBucketName) {
+		jc.Error(err, http.StatusBadRequest)
+		return
+	} else if errors.Is(err, ErrUserNotFound) {
+		jc.Error(err, http.StatusNotFound)
+		return
+	} else if errors.Is(err, s3errs.ErrBucketAlreadyExists) || errors.Is(err, s3errs.ErrBucketAlreadyOwnedByYou) {
+		jc.Error(err, http.StatusConflict)
+		return
+	}
+	jc.Check("failed to create bucket", err)
+}
+
+// handleGetBucket returns a bucket and its owner.
+func (s *s3) handleGetBucket(jc jape.Context) {
+	bucket, err := s.admin.AdminBucket(jc.Request.Context(), jc.PathParam("name"))
+	if errors.Is(err, s3errs.ErrNoSuchBucket) {
+		jc.Error(err, http.StatusNotFound)
+		return
+	} else if jc.Check("failed to get bucket", err) != nil {
+		return
+	}
+	jc.Encode(bucket)
+}
+
+// handleDeleteBucket deletes an empty bucket.
+func (s *s3) handleDeleteBucket(jc jape.Context) {
+	err := s.admin.DeleteBucketByName(jc.Request.Context(), jc.PathParam("name"))
+	if errors.Is(err, s3errs.ErrNoSuchBucket) {
+		jc.Error(err, http.StatusNotFound)
+		return
+	} else if errors.Is(err, s3errs.ErrBucketNotEmpty) {
+		jc.Error(err, http.StatusConflict)
+		return
+	}
+	jc.Check("failed to delete bucket", err)
 }

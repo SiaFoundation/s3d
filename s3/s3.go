@@ -639,6 +639,10 @@ func NewAdmin(b AdminBackend, opts ...Option) http.Handler {
 		"GET /keys":                   s3.handleListAccessKeys,
 		"POST /keys":                  s3.handleCreateAccessKey,
 		"DELETE /keys/:accessKeyID":   s3.handleDeleteAccessKey,
+		"GET /buckets":                s3.handleListBuckets,
+		"POST /buckets":               s3.handleCreateBucket,
+		"GET /buckets/:name":          s3.handleGetBucket,
+		"DELETE /buckets/:name":       s3.handleDeleteBucket,
 	})
 }
 
