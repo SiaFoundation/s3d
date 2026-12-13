@@ -278,6 +278,8 @@ func (r LifecycleRule) Validate() error {
 		return fmt.Errorf("rule must specify a Prefix or Filter: %w", s3errs.ErrMalformedXML)
 	} else if err := r.Filter.validate(); err != nil {
 		return err
+	} else if !validXMLText(r.ID) || !validXMLText(r.EffectivePrefix()) {
+		return fmt.Errorf("rule ID and Prefix must not contain characters outside the XML character range: %w", s3errs.ErrMalformedXML)
 	} else if len(r.Transitions) > 0 || len(r.NoncurrentVersionTransitions) > 0 {
 		return fmt.Errorf("transition lifecycle actions are not supported: %w", s3errs.ErrNotImplemented)
 	} else if r.Expiration == nil && r.AbortIncompleteMultipartUpload == nil && r.NoncurrentVersionExpiration == nil {
@@ -424,6 +426,13 @@ func validateSizeRange(greaterThan, lessThan *int64) error {
 		return fmt.Errorf("ObjectSizeGreaterThan must be less than ObjectSizeLessThan: %w", s3errs.ErrInvalidRequestLifecycleSize)
 	}
 	return nil
+}
+
+// validXMLText reports whether s only contains characters XML 1.0 allows.
+func validXMLText(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0xFFFE || r == 0xFFFF
+	})
 }
 
 // routeBucketLifecycle routes the ?lifecycle bucket subresource.

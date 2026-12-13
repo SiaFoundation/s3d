@@ -400,7 +400,7 @@ paths:
         - buckets
       summary: Delete a bucket
       description: >
-        Deletes a bucket. A bucket that still holds objects cannot be deleted.
+        Deletes a bucket. A bucket that still holds objects, object versions, delete markers or incomplete multipart uploads cannot be deleted.
 
       operationId: deleteBucket
       parameters:
@@ -557,13 +557,13 @@ paths:
       operationId: getBucketTags
       responses:
         "200":
-          description: The bucket's tag set.
+          description: The bucket's tag set, empty when the bucket has no tags.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BucketTagging"
         "404":
-          description: No bucket with that name exists, or it has no tags.
+          description: No bucket with that name exists.
         "500":
           description: The tags could not be loaded.
     put:
@@ -679,7 +679,7 @@ paths:
         - buckets
       summary: Put a bucket object lock configuration
       description: >
-        Turns on object lock or replaces the bucket's default retention. It is validated like an S3 PutObjectLockConfiguration request.
+        Turns on object lock or replaces the bucket's default retention. Object lock cannot be turned off again, and a configuration without a rule removes the default retention. It is validated like an S3 PutObjectLockConfiguration request.
 
       operationId: putBucketObjectLock
       requestBody:
@@ -1045,8 +1045,8 @@ components:
           description: The name of the bucket to create.
         owner:
           type: string
-          description: The user that will own the bucket.
-        objectLock:
+          description: The user that will own the bucket. The name is matched regardless of case, and the bucket reports the name the user was created with.
+        objectLockEnabled:
           type: boolean
           description: Enables object lock, and with it versioning, on the bucket.
     BucketTagging:
@@ -1056,7 +1056,7 @@ components:
       properties:
         tags:
           type: array
-          description: The tag set. An empty array removes the tags.
+          description: The tag set of at most 50 tags. Keys that differ only in case are rejected, and an empty array removes the tags.
           items:
             $ref: "#/components/schemas/Tag"
     Tag:
@@ -1088,14 +1088,19 @@ components:
           description: The versioning status to put.
     LifecycleConfiguration:
       type: object
+      required:
+        - rules
       properties:
         rules:
           type: array
+          minItems: 1
           items:
             $ref: "#/components/schemas/LifecycleRule"
     LifecycleRule:
       type: object
-      description: A lifecycle rule, the JSON form of an S3 lifecycle Rule element.
+      description: A lifecycle rule, the JSON form of an S3 lifecycle Rule element. It needs at least one of expiration, noncurrentVersionExpiration and abortIncompleteMultipartUpload.
+      required:
+        - status
       properties:
         id:
           type: string
@@ -1104,7 +1109,7 @@ components:
           enum: [Enabled, Disabled]
         prefix:
           type: string
-          description: The deprecated rule level prefix. At most one of prefix and filter may be set.
+          description: The deprecated rule level prefix. Exactly one of prefix and filter must be set.
         filter:
           $ref: "#/components/schemas/LifecycleFilter"
         expiration:
@@ -1125,6 +1130,8 @@ components:
               type: integer
         abortIncompleteMultipartUpload:
           type: object
+          required:
+            - daysAfterInitiation
           properties:
             daysAfterInitiation:
               type: integer
@@ -1168,24 +1175,34 @@ components:
           description: The tag value, empty when omitted.
     ObjectLockConfiguration:
       type: object
+      required:
+        - objectLockEnabled
       properties:
         objectLockEnabled:
           type: string
           enum: [Enabled]
         rule:
           type: object
+          required:
+            - defaultRetention
           properties:
             defaultRetention:
               type: object
               description: The retention applied to new versions. Exactly one of days and years is set.
+              required:
+                - mode
               properties:
                 mode:
                   type: string
                   enum: [GOVERNANCE, COMPLIANCE]
                 days:
                   type: integer
+                  minimum: 1
+                  maximum: 36500
                 years:
                   type: integer
+                  minimum: 1
+                  maximum: 100
     AdminObject:
       type: object
       properties:
@@ -1196,6 +1213,7 @@ components:
           format: int64
         etag:
           type: string
+          description: The ETag, including its double quotes.
         lastModified:
           type: string
           format: date-time
@@ -1230,6 +1248,7 @@ components:
           format: int64
         etag:
           type: string
+          description: The ETag, including its double quotes. Empty for a delete marker.
         lastModified:
           type: string
           format: date-time
@@ -1249,4 +1268,4 @@ components:
           description: The key marker of the next page, empty on the last page.
         nextVersionMarker:
           type: string
-          description: The version marker of the next page, empty on the last page.
+          description: The version marker of the next page. It is also empty when the page ended at a common prefix, so only nextKeyMarker tells whether another page exists.

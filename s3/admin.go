@@ -42,11 +42,8 @@ var (
 	ErrAccessKeyNotFound = errors.New("access key not found")
 )
 
-// the default and maximum page size of the admin object listings
-const (
-	defaultAdminListLimit = 100
-	maxAdminListLimit     = 1000
-)
+// the default page size of the admin object listings
+const defaultAdminListLimit = 100
 
 // AdminBackend defines the interface the admin API is served from. Bucket
 // configuration and listings are served through the embedded [Backend].
@@ -125,21 +122,12 @@ type AdminBackend interface {
 	// CreateBucketForUser creates a bucket owned by the given user. Object lock
 	// also enables versioning.
 	//
-	// - If the bucket name is invalid, [ErrInvalidBucketName] must be returned.
-	//
 	// - If the user does not exist, [ErrUserNotFound] must be returned.
 	//
 	// - If the bucket exists and is owned by the user,
 	//   [ErrBucketAlreadyOwnedByYou] must be returned. If it is owned by another
 	//   user, [ErrBucketAlreadyExists] must be returned.
 	CreateBucketForUser(ctx context.Context, req CreateBucketRequest) error
-
-	// DeleteBucketByName deletes the bucket with the given name.
-	//
-	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
-	//
-	// - If the bucket is not empty, [ErrBucketNotEmpty] must be returned.
-	DeleteBucketByName(ctx context.Context, name string) error
 }
 
 // Snapshot describes a database snapshot uploaded to Sia. It is returned by the
@@ -273,8 +261,9 @@ type AdminObjectVersion struct {
 }
 
 // AdminObjectVersionList is a page of a bucket's object versions, served by the
-// [GET] /buckets/:name/versions endpoint. The next markers are empty on the
-// last page.
+// [GET] /buckets/:name/versions endpoint. NextKeyMarker is empty on the last
+// page, and NextVersionMarker is also empty when a page ends at a common
+// prefix.
 type AdminObjectVersionList struct {
 	Versions          []AdminObjectVersion `json:"versions"`
 	CommonPrefixes    []string             `json:"commonPrefixes"`
@@ -286,7 +275,7 @@ type AdminObjectVersionList struct {
 type CreateBucketRequest struct {
 	Name              string `json:"name"`
 	Owner             string `json:"owner"`
-	ObjectLockEnabled bool   `json:"objectLock"`
+	ObjectLockEnabled bool   `json:"objectLockEnabled"`
 }
 
 // CreateUserRequest is the request body of the [POST] /users endpoint.
@@ -667,29 +656,23 @@ func (s *s3) handleCreateBucket(jc jape.Context) {
 	} else if err := auth.ValidateUserName(req.Owner); err != nil {
 		jc.Error(err, http.StatusBadRequest)
 		return
+	} else if err := ValidateBucketName(req.Name); err != nil {
+		jc.Error(err, http.StatusBadRequest)
+		return
 	}
 
 	err := s.admin.CreateBucketForUser(jc.Request.Context(), req)
-	if errors.Is(err, s3errs.ErrInvalidBucketName) {
-		jc.Error(err, http.StatusBadRequest)
-		return
-	} else if errors.Is(err, ErrUserNotFound) {
+	if errors.Is(err, ErrUserNotFound) {
 		jc.Error(err, http.StatusNotFound)
 		return
-	} else if errors.Is(err, s3errs.ErrBucketAlreadyExists) || errors.Is(err, s3errs.ErrBucketAlreadyOwnedByYou) {
-		jc.Error(err, http.StatusConflict)
-		return
 	}
-	jc.Check("failed to create bucket", err)
+	checkS3(jc, "failed to create bucket", err)
 }
 
 // handleGetBucket returns a bucket and its owner.
 func (s *s3) handleGetBucket(jc jape.Context) {
 	bucket, err := s.admin.AdminBucket(jc.Request.Context(), jc.PathParam("name"))
-	if errors.Is(err, s3errs.ErrNoSuchBucket) {
-		jc.Error(err, http.StatusNotFound)
-		return
-	} else if jc.Check("failed to get bucket", err) != nil {
+	if checkS3(jc, "failed to get bucket", err) != nil {
 		return
 	}
 	jc.Encode(bucket)
@@ -697,15 +680,11 @@ func (s *s3) handleGetBucket(jc jape.Context) {
 
 // handleDeleteBucket deletes an empty bucket.
 func (s *s3) handleDeleteBucket(jc jape.Context) {
-	err := s.admin.DeleteBucketByName(jc.Request.Context(), jc.PathParam("name"))
-	if errors.Is(err, s3errs.ErrNoSuchBucket) {
-		jc.Error(err, http.StatusNotFound)
-		return
-	} else if errors.Is(err, s3errs.ErrBucketNotEmpty) {
-		jc.Error(err, http.StatusConflict)
+	info, ok := s.adminBucket(jc)
+	if !ok {
 		return
 	}
-	jc.Check("failed to delete bucket", err)
+	checkS3(jc, "failed to delete bucket", s.backend.DeleteBucket(jc.Request.Context(), info.ID))
 }
 
 // checkS3 writes an S3 error with the status the S3 API answers it with, and
@@ -808,6 +787,9 @@ func (s *s3) handleGetBucketTagging(jc jape.Context) {
 		return
 	}
 	tags, err := s.backend.GetBucketTagging(jc.Request.Context(), info.ID)
+	if errors.Is(err, s3errs.ErrNoSuchTagSet) {
+		tags, err = TagSet{}, nil
+	}
 	if checkS3(jc, "failed to get bucket tags", err) != nil {
 		return
 	}
@@ -921,7 +903,7 @@ func (s *s3) handleListBucketObjects(jc jape.Context) {
 		return
 	}
 	query := jc.Request.URL.Query()
-	limit, err := parseClampedInt(query.Get("limit"), defaultAdminListLimit, 1, maxAdminListLimit, s3errs.ErrInvalidArgument)
+	limit, err := parseClampedInt(query.Get("limit"), defaultAdminListLimit, 1, MaxBucketKeys, s3errs.ErrInvalidArgument)
 	if checkS3(jc, "invalid limit", err) != nil {
 		return
 	}
@@ -958,7 +940,7 @@ func (s *s3) handleListBucketVersions(jc jape.Context) {
 		return
 	}
 	query := jc.Request.URL.Query()
-	limit, err := parseClampedInt(query.Get("limit"), defaultAdminListLimit, 1, maxAdminListLimit, s3errs.ErrInvalidArgument)
+	limit, err := parseClampedInt(query.Get("limit"), defaultAdminListLimit, 1, MaxBucketKeys, s3errs.ErrInvalidArgument)
 	if checkS3(jc, "invalid limit", err) != nil {
 		return
 	}

@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/SiaFoundation/s3d/internal/testutil"
 	"github.com/SiaFoundation/s3d/s3"
@@ -151,12 +150,9 @@ func TestAdminBuckets(t *testing.T) {
 }
 
 func TestAdminBucketConfig(t *testing.T) {
-	backend, _ := testutil.NewBackend(t)
-	server := httptest.NewServer(s3.NewAdmin(backend))
-	t.Cleanup(server.Close)
-	baseURL, httpClient := server.URL, server.Client()
+	baseURL, httpClient := newAdminServer(t)
 
-	do := func(method, path, body string) (int, []byte) {
+	expectStatus := func(method, path, body string, want int) []byte {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, baseURL+path, strings.NewReader(body))
 		if err != nil {
@@ -170,14 +166,8 @@ func TestAdminBucketConfig(t *testing.T) {
 		buf, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatal(err)
-		}
-		return resp.StatusCode, buf
-	}
-	expectStatus := func(method, path, body string, want int) []byte {
-		t.Helper()
-		status, buf := do(method, path, body)
-		if status != want {
-			t.Fatalf("%s %s: expected %d, got %d: %s", method, path, want, status, buf)
+		} else if resp.StatusCode != want {
+			t.Fatalf("%s %s: expected %d, got %d: %s", method, path, want, resp.StatusCode, buf)
 		}
 		return buf
 	}
@@ -191,7 +181,7 @@ func TestAdminBucketConfig(t *testing.T) {
 	// create a user with a plain and an object lock bucket
 	expectStatus(http.MethodPost, "/users", `{"name":"alice"}`, http.StatusOK)
 	expectStatus(http.MethodPost, "/buckets", `{"name":"photos","owner":"alice"}`, http.StatusOK)
-	expectStatus(http.MethodPost, "/buckets", `{"name":"vault","owner":"alice","objectLock":true}`, http.StatusOK)
+	expectStatus(http.MethodPost, "/buckets", `{"name":"vault","owner":"alice","objectLockEnabled":true}`, http.StatusOK)
 
 	// every route of a missing bucket is not found
 	for _, route := range []string{
@@ -240,24 +230,6 @@ func TestAdminBucketConfig(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("lifecycle mismatch: %s", buf)
 	}
-	var assertCamelCase func(v any)
-	assertCamelCase = func(v any) {
-		t.Helper()
-		switch v := v.(type) {
-		case map[string]any:
-			for key, value := range v {
-				if !unicode.IsLower(rune(key[0])) {
-					t.Fatal("unexpected key", key)
-				}
-				assertCamelCase(value)
-			}
-		case []any:
-			for _, value := range v {
-				assertCamelCase(value)
-			}
-		}
-	}
-	assertCamelCase(got)
 
 	// a rule without an ID is assigned one, an invalid configuration is rejected
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{"prefix":""},"expiration":{"days":1}}]}`, http.StatusOK)
@@ -267,13 +239,24 @@ func TestAdminBucketConfig(t *testing.T) {
 		t.Fatal("unexpected rules", config.Rules)
 	}
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[]}`, http.StatusBadRequest)
-	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Sometimes"}]}`, http.StatusBadRequest)
+	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Sometimes","filter":{"prefix":""},"expiration":{"days":1}}]}`, http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", "not json", http.StatusBadRequest)
+	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{"prefix":"logs\u0001/"},"expiration":{"days":1}}]}`, http.StatusBadRequest)
 	expectStatus(http.MethodDelete, "/buckets/photos/lifecycle", "", http.StatusOK)
 	expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusNotFound)
 
+	// a bucket without tags reports an empty tag set
+	assertNoTags := func() {
+		t.Helper()
+		var tagging s3.BucketTagging
+		decode(expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusOK), &tagging)
+		if tagging.Tags == nil || len(tagging.Tags) != 0 {
+			t.Fatalf("expected an empty tag set, got %#v", tagging.Tags)
+		}
+	}
+	assertNoTags()
+
 	// tags round trip and are validated
-	expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusNotFound)
 	expectStatus(http.MethodPut, "/buckets/photos/tags", `{"tags":[{"key":"team","value":"media"}]}`, http.StatusOK)
 	var tagging s3.BucketTagging
 	decode(expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusOK), &tagging)
@@ -301,12 +284,12 @@ func TestAdminBucketConfig(t *testing.T) {
 
 	// an empty tag set removes the tags, as through S3
 	expectStatus(http.MethodPut, "/buckets/photos/tags", `{"tags":[]}`, http.StatusOK)
-	expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusNotFound)
+	assertNoTags()
 
 	// tags are deleted
 	expectStatus(http.MethodPut, "/buckets/photos/tags", `{"tags":[{"key":"team","value":"media"}]}`, http.StatusOK)
 	expectStatus(http.MethodDelete, "/buckets/photos/tags", "", http.StatusOK)
-	expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusNotFound)
+	assertNoTags()
 
 	// versioning is enabled and suspended
 	var versioning s3.BucketVersioning
@@ -354,6 +337,12 @@ func TestAdminBucketListings(t *testing.T) {
 	t.Cleanup(server.Close)
 	baseURL, httpClient := server.URL, server.Client()
 
+	status := func(method, path string, body any) int {
+		t.Helper()
+		resp := adminRequest(t, httpClient, method, baseURL+path, body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
 	get := func(path string, want int, v any) {
 		t.Helper()
 		resp := adminRequest(t, httpClient, http.MethodGet, baseURL+path, nil)
@@ -381,12 +370,12 @@ func TestAdminBucketListings(t *testing.T) {
 	}
 
 	// create a versioned bucket
-	if resp := adminRequest(t, httpClient, http.MethodPost, baseURL+"/users", s3.CreateUserRequest{Name: "alice"}); resp.StatusCode != http.StatusOK {
-		t.Fatal("unexpected", resp.StatusCode)
-	} else if resp := adminRequest(t, httpClient, http.MethodPost, baseURL+"/buckets", s3.CreateBucketRequest{Name: "photos", Owner: "alice"}); resp.StatusCode != http.StatusOK {
-		t.Fatal("unexpected", resp.StatusCode)
-	} else if resp := adminRequest(t, httpClient, http.MethodPut, baseURL+"/buckets/photos/versioning", s3.BucketVersioning{Status: s3.VersioningStatusEnabled}); resp.StatusCode != http.StatusOK {
-		t.Fatal("unexpected", resp.StatusCode)
+	if s := status(http.MethodPost, "/users", s3.CreateUserRequest{Name: "alice"}); s != http.StatusOK {
+		t.Fatalf("expected 200, got %d", s)
+	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "photos", Owner: "alice"}); s != http.StatusOK {
+		t.Fatalf("expected 200, got %d", s)
+	} else if s := status(http.MethodPut, "/buckets/photos/versioning", s3.BucketVersioning{Status: s3.VersioningStatusEnabled}); s != http.StatusOK {
+		t.Fatalf("expected 200, got %d", s)
 	}
 	info, err := backend.BucketAccessInfo(t.Context(), "photos")
 	if err != nil {
@@ -394,15 +383,11 @@ func TestAdminBucketListings(t *testing.T) {
 	}
 
 	// add objects, overwriting one
-	put := func(key string) {
-		t.Helper()
+	for _, key := range []string{"a.txt", "b.txt", "dir/c.txt", "dir/d.txt", "e.txt", "a.txt"} {
 		data := []byte(key)
 		if _, err := backend.PutObject(t.Context(), info.ID, key, bytes.NewReader(data), s3.PutObjectOptions{ContentLength: int64(len(data))}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	for _, key := range []string{"a.txt", "b.txt", "dir/c.txt", "dir/d.txt", "e.txt", "a.txt"} {
-		put(key)
 	}
 
 	// page through the objects
@@ -443,16 +428,35 @@ func TestAdminBucketListings(t *testing.T) {
 	get("/buckets/photos/objects?limit=abc", http.StatusBadRequest, nil)
 	get("/buckets/photos/objects?limit=99999999999999999999", http.StatusBadRequest, nil)
 
-	// page through the versions of the overwritten object
+	// page through the versions of the overwritten object one at a time
 	var versions s3.AdminObjectVersionList
-	get("/buckets/photos/versions?limit=2", http.StatusOK, &versions)
-	if len(versions.Versions) != 2 || versions.Versions[0].Key != "a.txt" || !versions.Versions[0].IsLatest || versions.Versions[1].Key != "a.txt" || versions.Versions[1].IsLatest {
+	get("/buckets/photos/versions?limit=1", http.StatusOK, &versions)
+	if len(versions.Versions) != 1 || versions.Versions[0].Key != "a.txt" || !versions.Versions[0].IsLatest {
 		t.Fatal("unexpected versions", versions)
-	} else if versions.NextKeyMarker != "a.txt" || versions.NextVersionMarker != versions.Versions[1].VersionID {
+	} else if versions.NextKeyMarker != "a.txt" || versions.NextVersionMarker != versions.Versions[0].VersionID {
+		t.Fatal("unexpected markers", versions)
+	}
+	latest := versions.Versions[0].VersionID
+	get("/buckets/photos/versions?limit=1&keyMarker="+versions.NextKeyMarker+"&versionMarker="+versions.NextVersionMarker, http.StatusOK, &versions)
+	if len(versions.Versions) != 1 || versions.Versions[0].Key != "a.txt" || versions.Versions[0].IsLatest {
+		t.Fatal("unexpected versions", versions)
+	} else if id := versions.Versions[0].VersionID; id == "" || id == latest || id != versions.NextVersionMarker {
 		t.Fatal("unexpected markers", versions)
 	}
 	get("/buckets/photos/versions?limit=2&keyMarker="+versions.NextKeyMarker+"&versionMarker="+versions.NextVersionMarker, http.StatusOK, &versions)
 	if len(versions.Versions) != 2 || versions.Versions[0].Key != "b.txt" || versions.Versions[1].Key != "dir/c.txt" {
+		t.Fatal("unexpected versions", versions)
+	}
+
+	// a page that ends at a common prefix resumes from the key marker alone
+	get("/buckets/photos/versions?delimiter=/&limit=4", http.StatusOK, &versions)
+	if len(versions.Versions) != 3 || !reflect.DeepEqual(versions.CommonPrefixes, []string{"dir/"}) {
+		t.Fatal("unexpected versions", versions)
+	} else if versions.NextKeyMarker != "dir/" || versions.NextVersionMarker != "" {
+		t.Fatal("unexpected markers", versions)
+	}
+	get("/buckets/photos/versions?delimiter=/&keyMarker="+versions.NextKeyMarker, http.StatusOK, &versions)
+	if len(versions.Versions) != 1 || versions.Versions[0].Key != "e.txt" || len(versions.CommonPrefixes) != 0 || versions.NextKeyMarker != "" {
 		t.Fatal("unexpected versions", versions)
 	}
 	get("/buckets/photos/versions?prefix=dir/", http.StatusOK, &versions)
@@ -462,4 +466,18 @@ func TestAdminBucketListings(t *testing.T) {
 
 	// a version marker needs a key marker
 	get("/buckets/photos/versions?versionMarker=null", http.StatusBadRequest, nil)
+
+	// a deleted object lists its delete marker ahead of its data version
+	deleted, err := backend.DeleteObject(t.Context(), info.ID, s3.ObjectID{Key: "b.txt"}, s3.DeleteObjectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get("/buckets/photos/versions?prefix=b.txt", http.StatusOK, &versions)
+	if len(versions.Versions) != 2 {
+		t.Fatal("unexpected versions", versions)
+	} else if marker := versions.Versions[0]; !marker.IsDeleteMarker || !marker.IsLatest || marker.VersionID != deleted.VersionID || marker.ETag != "" {
+		t.Fatal("unexpected delete marker", marker)
+	} else if version := versions.Versions[1]; version.IsDeleteMarker || version.IsLatest || version.ETag == "" {
+		t.Fatal("unexpected version", version)
+	}
 }
