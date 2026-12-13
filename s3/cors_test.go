@@ -164,8 +164,9 @@ func TestBucketCORSValidation(t *testing.T) {
 		})
 		return err
 	}
+	valid := types.CORSRule{AllowedOrigins: []string{"*"}, AllowedMethods: []string{http.MethodGet}}
 	rule := func(mutate func(*types.CORSRule)) []types.CORSRule {
-		r := types.CORSRule{AllowedOrigins: []string{"*"}, AllowedMethods: []string{http.MethodGet}}
+		r := valid
 		mutate(&r)
 		return []types.CORSRule{r}
 	}
@@ -173,7 +174,7 @@ func TestBucketCORSValidation(t *testing.T) {
 	// too many rules
 	tooMany := make([]types.CORSRule, 101)
 	for i := range tooMany {
-		tooMany[i] = rule(func(*types.CORSRule) {})[0]
+		tooMany[i] = valid
 	}
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(tooMany))
 
@@ -187,6 +188,9 @@ func TestBucketCORSValidation(t *testing.T) {
 	// ID too long
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("a", 256)) })))
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 256)) })))
+
+	// document too large
+	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{strings.Repeat("a", 64<<10)} })))
 
 	// negative max age
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.MaxAgeSeconds = aws.Int32(-1) })))
@@ -290,16 +294,23 @@ func TestBucketCORSMiddleware(t *testing.T) {
 			t.Fatal("unexpected status", rec.Code)
 		}
 		for name, want := range map[string]string{
-			"Access-Control-Allow-Origin":   origin,
-			"Access-Control-Allow-Methods":  "GET, PUT",
-			"Access-Control-Allow-Headers":  "x-AMZ-date, Content-Type",
-			"Access-Control-Expose-Headers": "ETag",
-			"Access-Control-Max-Age":        "60",
-			"Vary":                          "Origin, Access-Control-Request-Headers, Access-Control-Request-Method",
+			"Access-Control-Allow-Origin":      origin,
+			"Access-Control-Allow-Credentials": "true",
+			"Access-Control-Allow-Methods":     "GET, PUT",
+			"Access-Control-Allow-Headers":     "x-AMZ-date, Content-Type",
+			"Access-Control-Expose-Headers":    "ETag",
+			"Access-Control-Max-Age":           "60",
+			"Vary":                             "Origin, Access-Control-Request-Headers, Access-Control-Request-Method",
 		} {
 			if got := rec.Header().Get(name); got != want {
 				t.Fatalf("%s = %q, want %q", name, got, want)
 			}
+		}
+
+		req.Header.Set("Access-Control-Request-Headers", "X-Custom")
+		rec = serve(req)
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Expose-Headers") != "X-Other" {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
 		}
 	})
 	t.Run("PreflightMiss", func(t *testing.T) {
@@ -344,8 +355,8 @@ func TestBucketCORSMiddleware(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, bucketURL, nil)
 		req.Header.Set("Origin", origin)
 		rec = serve(req)
-		if rec.Code != http.StatusOK {
-			t.Fatal("unexpected status", rec.Code)
+		if rec.Code != http.StatusOK || rec.Header().Get("Vary") != "Origin" {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
 		}
 		assertNoCORS(t, rec)
 	})
@@ -383,12 +394,20 @@ func TestBucketCORSMiddleware(t *testing.T) {
 			t.Fatal("unexpected CORS lookups", got)
 		}
 	})
-	t.Run("MalformedHeaderList", func(t *testing.T) {
+	t.Run("HeaderList", func(t *testing.T) {
 		req := preflight(bucketURL, origin, http.MethodPut)
 		req.Header.Set("Access-Control-Request-Headers", "content-type,,x-amz-date")
 		rec := serve(req)
-		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
-		assertNoCORS(t, rec)
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Headers") != "content-type, x-amz-date" {
+			t.Fatal("unexpected response", rec.Code, rec.Header())
+		}
+
+		for _, list := range []string{"bad name", "x-amz-" + strings.Repeat("a", 8<<10)} {
+			req.Header.Set("Access-Control-Request-Headers", list)
+			rec = serve(req)
+			assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+			assertNoCORS(t, rec)
+		}
 	})
 	t.Run("MiddleOriginWildcard", func(t *testing.T) {
 		const matched = "https://app-preview.example"
@@ -405,6 +424,8 @@ func TestBucketCORSMiddleware(t *testing.T) {
 		rec := serve(preflight(bucketURL, "https://other.example", http.MethodHead))
 		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
 			t.Fatal("unexpected response", rec.Code, rec.Header())
+		} else if rec.Header().Get("Access-Control-Allow-Credentials") != "" {
+			t.Fatal("credentials allowed for a wildcard origin")
 		}
 	})
 }

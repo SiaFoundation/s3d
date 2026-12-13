@@ -338,25 +338,25 @@ type Backend interface {
 	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
 	DeleteBucketLifecycleConfiguration(ctx context.Context, bucket BucketID) error
 
-	// PutBucketCors sets the CORS configuration for the specified bucket,
+	// PutBucketCORS sets the CORS configuration for the specified bucket,
 	// replacing any existing configuration.
 	//
 	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
-	PutBucketCors(ctx context.Context, bucket BucketID, config CORSConfiguration) error
+	PutBucketCORS(ctx context.Context, bucket BucketID, config CORSConfiguration) error
 
-	// GetBucketCors returns the CORS configuration for the specified bucket.
+	// GetBucketCORS returns the CORS configuration for the specified bucket.
 	//
 	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
 	//
 	// - If the bucket has no CORS configuration,
 	//   [ErrNoSuchCORSConfiguration] must be returned.
-	GetBucketCors(ctx context.Context, bucket BucketID) (CORSConfiguration, error)
+	GetBucketCORS(ctx context.Context, bucket BucketID) (CORSConfiguration, error)
 
-	// DeleteBucketCors removes the CORS configuration for the specified
+	// DeleteBucketCORS removes the CORS configuration for the specified
 	// bucket. It is not an error if no configuration exists.
 	//
 	// - If the bucket does not exist, [ErrNoSuchBucket] must be returned.
-	DeleteBucketCors(ctx context.Context, bucket BucketID) error
+	DeleteBucketCORS(ctx context.Context, bucket BucketID) error
 
 	// BucketCORSConfiguration returns the CORS configuration of the bucket
 	// with the given name, or nil if the bucket or its configuration does not

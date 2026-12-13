@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"net/http"
@@ -14,8 +15,10 @@ import (
 )
 
 const (
-	maxCORSRules  = 100
-	maxCORSRuleID = 255
+	maxCORSConfigurationSize  = 64 << 10 // 64 KiB
+	maxCORSRequestHeadersSize = 8 << 10  // 8 KiB
+	maxCORSRules              = 100
+	maxCORSRuleID             = 255
 )
 
 var corsMethods = []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodHead}
@@ -26,11 +29,9 @@ type (
 	//
 	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketCors.html
 	CORSConfiguration struct {
-		XMLName xml.Name `xml:"CORSConfiguration"`
-		// Xmlns is omitempty because the configuration is also marshaled for
-		// persistence, where the namespace attribute is left out.
-		Xmlns string     `xml:"xmlns,attr,omitempty"`
-		Rules []CORSRule `xml:"CORSRule"`
+		XMLName xml.Name   `xml:"CORSConfiguration"`
+		Xmlns   string     `xml:"xmlns,attr,omitempty"`
+		Rules   []CORSRule `xml:"CORSRule"`
 	}
 
 	// CORSRule is a single CORS rule.
@@ -42,7 +43,7 @@ type (
 		AllowedMethods []string `xml:"AllowedMethod"`
 		AllowedHeaders []string `xml:"AllowedHeader"`
 		ExposeHeaders  []string `xml:"ExposeHeader"`
-		MaxAgeSeconds  *int     `xml:"MaxAgeSeconds,omitempty"`
+		MaxAgeSeconds  *int32   `xml:"MaxAgeSeconds,omitempty"`
 	}
 )
 
@@ -99,25 +100,27 @@ func matchCORSPattern(pattern, value string) bool {
 func (c CORSConfiguration) match(origin, method string, headers []string) (*CORSRule, string) {
 	for i := range c.Rules {
 		rule := &c.Rules[i]
-		if !slices.Contains(rule.AllowedMethods, method) || !rule.allowsHeaders(headers) {
+		if !slices.Contains(rule.AllowedMethods, method) {
 			continue
-		}
-		for _, pattern := range rule.AllowedOrigins {
-			if pattern == "*" {
-				return rule, "*"
-			} else if matchCORSPattern(pattern, origin) {
-				return rule, origin
-			}
+		} else if allowOrigin, ok := rule.allowsOrigin(origin); ok && rule.allowsHeaders(headers) {
+			return rule, allowOrigin
 		}
 	}
 	return nil, ""
 }
 
 func (r CORSRule) allowsHeaders(headers []string) bool {
+	if len(headers) == 0 {
+		return true
+	}
+	patterns := make([]string, len(r.AllowedHeaders))
+	for i, pattern := range r.AllowedHeaders {
+		patterns[i] = strings.ToLower(pattern)
+	}
 	for _, header := range headers {
 		header = strings.ToLower(header)
-		if !slices.ContainsFunc(r.AllowedHeaders, func(pattern string) bool {
-			return matchCORSPattern(strings.ToLower(pattern), header)
+		if !slices.ContainsFunc(patterns, func(pattern string) bool {
+			return matchCORSPattern(pattern, header)
 		}) {
 			return false
 		}
@@ -125,20 +128,40 @@ func (r CORSRule) allowsHeaders(headers []string) bool {
 	return true
 }
 
+func (r CORSRule) allowsOrigin(origin string) (string, bool) {
+	for _, pattern := range r.AllowedOrigins {
+		if pattern == "*" {
+			return "*", true
+		} else if matchCORSPattern(pattern, origin) {
+			return origin, true
+		}
+	}
+	return "", false
+}
+
 func corsRequestHeaders(values []string) ([]string, bool) {
 	if len(values) == 0 {
 		return nil, true
 	}
 	const tokenChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~"
-	headers := strings.Split(strings.Join(values, ","), ",")
-	for i, header := range headers {
-		header = strings.Trim(header, " \t")
-		if header == "" || strings.Trim(header, tokenChars) != "" {
+	size := len(values) - 1
+	var headers []string
+	for _, value := range values {
+		size += len(value)
+		if size > maxCORSRequestHeadersSize {
 			return nil, false
 		}
-		headers[i] = header
+		for header := range strings.SplitSeq(value, ",") {
+			header = strings.Trim(header, " \t")
+			if header == "" {
+				continue
+			} else if strings.Trim(header, tokenChars) != "" {
+				return nil, false
+			}
+			headers = append(headers, header)
+		}
 	}
-	return headers, true
+	return headers, len(headers) != 0
 }
 
 func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
@@ -168,6 +191,7 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 			config, err = s.backend.BucketCORSConfiguration(r.Context(), bucket)
 			if err != nil {
 				s.logger.Warn("failed to read bucket CORS configuration", zap.String("bucket", bucket), zap.Error(err))
+				w.Header().Add("Vary", "Origin")
 				if preflight {
 					writeErrorResponse(w, r, s3errs.ErrInternalError)
 					return
@@ -215,6 +239,9 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 		rule, allowOrigin := config.match(origin, method, headers)
 		if rule != nil {
 			w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+			if allowOrigin != "*" {
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
 			w.Header().Set("Access-Control-Allow-Methods", strings.Join(rule.AllowedMethods, ", "))
 			if len(headers) != 0 {
 				w.Header().Set("Access-Control-Allow-Headers", strings.Join(headers, ", "))
@@ -223,7 +250,7 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Expose-Headers", strings.Join(rule.ExposeHeaders, ", "))
 			}
 			if rule.MaxAgeSeconds != nil {
-				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(*rule.MaxAgeSeconds))
+				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(int(*rule.MaxAgeSeconds)))
 			}
 		}
 		if preflight {
@@ -259,15 +286,21 @@ func (s *s3) routeBucketCORS(r *http.Request) (operation, error) {
 func (s *s3) putBucketCORS(w http.ResponseWriter, r *http.Request, access *bucketAccess) error {
 	s.logger.Debug("putting bucket CORS configuration", zap.String("bucket", access.bucket))
 
+	body, err := readDigestedBody(r, true)
+	if err != nil {
+		return err
+	} else if len(body) > maxCORSConfigurationSize {
+		return s3errs.ErrMalformedXML
+	}
 	var config CORSConfiguration
-	if err := decodeDigestedXMLBody(r, true, &config); err != nil {
+	if err := decodeXMLBody(bytes.NewReader(body), &config); err != nil {
 		return err
 	}
 	if err := config.Validate(); err != nil {
 		return err
 	}
 
-	return s.backend.PutBucketCors(r.Context(), access.bucketID, config)
+	return s.backend.PutBucketCORS(r.Context(), access.bucketID, config)
 }
 
 // getBucketCORS handles GET Bucket cors requests.
@@ -276,7 +309,7 @@ func (s *s3) putBucketCORS(w http.ResponseWriter, r *http.Request, access *bucke
 func (s *s3) getBucketCORS(w http.ResponseWriter, r *http.Request, access *bucketAccess) error {
 	s.logger.Debug("getting bucket CORS configuration", zap.String("bucket", access.bucket))
 
-	config, err := s.backend.GetBucketCors(r.Context(), access.bucketID)
+	config, err := s.backend.GetBucketCORS(r.Context(), access.bucketID)
 	if err != nil {
 		return err
 	}
@@ -292,7 +325,7 @@ func (s *s3) getBucketCORS(w http.ResponseWriter, r *http.Request, access *bucke
 func (s *s3) deleteBucketCORS(w http.ResponseWriter, r *http.Request, access *bucketAccess) error {
 	s.logger.Debug("deleting bucket CORS configuration", zap.String("bucket", access.bucket))
 
-	if err := s.backend.DeleteBucketCors(r.Context(), access.bucketID); err != nil {
+	if err := s.backend.DeleteBucketCORS(r.Context(), access.bucketID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

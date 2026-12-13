@@ -8,9 +8,9 @@ import (
 	"github.com/SiaFoundation/s3d/s3"
 )
 
-// PutBucketCors stores the CORS configuration for a bucket, replacing any
+// PutBucketCORS stores the CORS configuration for a bucket, replacing any
 // existing configuration.
-func (s *Sia) PutBucketCors(_ context.Context, bucket s3.BucketID, config s3.CORSConfiguration) error {
+func (s *Sia) PutBucketCORS(_ context.Context, bucket s3.BucketID, config s3.CORSConfiguration) error {
 	// the namespace attribute is added when the configuration is read back
 	config.Xmlns = ""
 	buf, err := xml.Marshal(config)
@@ -20,8 +20,8 @@ func (s *Sia) PutBucketCors(_ context.Context, bucket s3.BucketID, config s3.COR
 	return s.store.PutBucketCORS(bucket, string(buf))
 }
 
-// GetBucketCors returns the CORS configuration for a bucket.
-func (s *Sia) GetBucketCors(_ context.Context, bucket s3.BucketID) (s3.CORSConfiguration, error) {
+// GetBucketCORS returns the CORS configuration for a bucket.
+func (s *Sia) GetBucketCORS(_ context.Context, bucket s3.BucketID) (s3.CORSConfiguration, error) {
 	raw, err := s.store.BucketCORS(bucket)
 	if err != nil {
 		return s3.CORSConfiguration{}, err
@@ -33,8 +33,8 @@ func (s *Sia) GetBucketCors(_ context.Context, bucket s3.BucketID) (s3.CORSConfi
 	return config, nil
 }
 
-// DeleteBucketCors removes the CORS configuration for a bucket.
-func (s *Sia) DeleteBucketCors(_ context.Context, bucket s3.BucketID) error {
+// DeleteBucketCORS removes the CORS configuration for a bucket.
+func (s *Sia) DeleteBucketCORS(_ context.Context, bucket s3.BucketID) error {
 	return s.store.DeleteBucketCORS(bucket)
 }
 
