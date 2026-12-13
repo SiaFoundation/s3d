@@ -210,6 +210,8 @@ func (s *Sia) uploadLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.uploadWake:
+			_ = s.uploadObjects(ctx, true)
 		case <-t.C:
 			// errors are logged per group inside uploadObjects; the
 			// background loop retries on the next tick

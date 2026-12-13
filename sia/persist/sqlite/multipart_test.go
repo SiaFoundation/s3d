@@ -206,7 +206,7 @@ func TestAbortMultipartUpload(t *testing.T) {
 	}
 }
 
-func TestHasMultipartUpload(t *testing.T) {
+func TestMultipartUploadSize(t *testing.T) {
 	const (
 		accessKeyID = testAccessKeyID
 		bucket      = "test-bucket"
@@ -222,7 +222,7 @@ func TestHasMultipartUpload(t *testing.T) {
 	bid := store.bucketID(bucket)
 
 	// assert [s3errs.ErrNoSuchUpload] for unknown upload ID
-	if _, err := store.HasMultipartUpload(bid, object, s3.NewUploadID()); !errors.Is(err, s3errs.ErrNoSuchUpload) {
+	if _, err := store.MultipartUploadSize(bid, object, s3.NewUploadID()); !errors.Is(err, s3errs.ErrNoSuchUpload) {
 		t.Fatal(err)
 	}
 
@@ -234,20 +234,19 @@ func TestHasMultipartUpload(t *testing.T) {
 	}
 
 	// assert no error and no parts for existing upload
-	if hasParts, err := store.HasMultipartUpload(bid, object, uid); err != nil {
+	if size, err := store.MultipartUploadSize(bid, object, uid); err != nil {
 		t.Fatal(err)
-	} else if hasParts {
-		t.Fatal("expected no parts")
+	} else if size != 0 {
+		t.Fatal("unexpected", size)
 	}
 
-	// add a part and assert hasParts is true
 	if _, _, err := store.AddMultipartPart(bid, object, uid, "p1", 1, [16]byte{}, 100, nil); err != nil {
 		t.Fatal(err)
 	}
-	if hasParts, err := store.HasMultipartUpload(bid, object, uid); err != nil {
+	if size, err := store.MultipartUploadSize(bid, object, uid); err != nil {
 		t.Fatal(err)
-	} else if !hasParts {
-		t.Fatal("expected parts")
+	} else if size != 100 {
+		t.Fatal("unexpected", size)
 	}
 }
 

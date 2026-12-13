@@ -26,43 +26,48 @@ import (
 
 var errUploadVanished = errors.New("pending upload file vanished")
 
-// addDiskUsage records size bytes of disk usage. When a limit is configured it
-// reserves the space against that limit, blocking until enough is available. If
-// no space frees up within the disk usage timeout it fails with ErrSlowDown so
-// clients can back off and retry instead of pinning a handler indefinitely. If
-// allowExcess returns true the reservation bypasses the limit. It is checked
-// again each time releaseDiskUsage is called.
-func (s *Sia) addDiskUsage(ctx context.Context, size int64, allowExcess func() (bool, error)) error {
+func (s *Sia) addDiskUsage(ctx context.Context, size int64, declared bool, ownUsage func() (uint64, error)) error {
 	if size <= 0 {
 		return nil
-	} else if s.diskUsageLimit == 0 {
-		s.diskUsageMu.Lock()
-		s.diskUsage += uint64(size)
-		s.diskUsageMu.Unlock()
-		return nil
 	}
+	required := uint64(size) + diskFreeMargin
 	timeout := time.NewTimer(s.diskUsageTimeout)
 	defer timeout.Stop()
 	for {
 		s.diskUsageMu.Lock()
 		wake := s.diskUsageWake
-		if s.diskUsage < s.diskUsageLimit {
-			s.diskUsage += uint64(size)
-			s.diskUsageMu.Unlock()
-			return nil
-		}
 		s.diskUsageMu.Unlock()
 
-		if allowExcess != nil {
-			allow, err := allowExcess()
-			if err != nil {
-				return err
-			} else if allow {
+		free, capacity, err := s.diskSpace(s.uploadDir())
+		if err != nil {
+			return fmt.Errorf("%w: failed to read disk space: %w", s3errs.ErrSlowDown, err)
+		} else if declared && capacity != 0 && required > capacity {
+			return s3errs.ErrEntityTooLarge
+		} else if free >= required {
+			s.diskUsageMu.Lock()
+			var own uint64
+			if ownUsage != nil && s.diskUsageLimit != 0 && s.diskUsage >= s.diskUsageLimit {
+				s.diskUsageMu.Unlock()
+				own, err = ownUsage()
+				if err != nil {
+					return err
+				}
 				s.diskUsageMu.Lock()
+				if wake != s.diskUsageWake {
+					own = 0
+				}
+			}
+			if s.diskUsageLimit == 0 || s.diskUsage-min(s.diskUsage, own) < s.diskUsageLimit {
 				s.diskUsage += uint64(size)
 				s.diskUsageMu.Unlock()
 				return nil
 			}
+			s.diskUsageMu.Unlock()
+		}
+
+		select {
+		case s.uploadWake <- struct{}{}:
+		default:
 		}
 
 		select {
@@ -89,9 +94,6 @@ func (s *Sia) releaseDiskUsage(size int64) {
 		} else {
 			s.diskUsage -= uint64(size)
 		}
-	}
-	if s.diskUsageLimit == 0 {
-		return
 	}
 	close(s.diskUsageWake)
 	s.diskUsageWake = make(chan struct{})
@@ -568,7 +570,7 @@ func (s *Sia) PutObject(ctx context.Context, bucket s3.BucketID, object string, 
 	if opts.ContentLength < 0 {
 		reserved = opts.MaxContentLength
 	}
-	if err := s.addDiskUsage(ctx, reserved, nil); err != nil {
+	if err := s.addDiskUsage(ctx, reserved, opts.ContentLength >= 0, nil); err != nil {
 		return nil, err
 	}
 
@@ -599,7 +601,7 @@ func (s *Sia) PutObject(ctx context.Context, bucket s3.BucketID, object string, 
 		return nil, err
 	}
 	// give back whatever an undeclared length reserved and did not use
-	s.releaseDiskUsage(reserved - size)
+	defer s.releaseDiskUsage(reserved - size)
 
 	defer func() {
 		if err != nil && fileName != nil {

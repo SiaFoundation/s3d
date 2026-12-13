@@ -213,7 +213,12 @@ func TestOpenAndRemoveUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Sia{directory: dir, lockedUploads: make(map[string]*lockedUpload), logger: zap.NewNop()}
+	s := &Sia{
+		directory:     dir,
+		diskUsageWake: make(chan struct{}),
+		lockedUploads: make(map[string]*lockedUpload),
+		logger:        zap.NewNop(),
+	}
 
 	// write random data to an upload file
 	data := frand.Bytes(256)

@@ -25,6 +25,7 @@ import (
 	"github.com/SiaFoundation/s3d/sia/objects"
 	"github.com/SiaFoundation/s3d/sia/persist/sqlite"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	service "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	stypes "go.sia.tech/core/types"
 	sdk "go.sia.tech/siastorage"
@@ -1790,6 +1791,234 @@ func TestDiskUsageLimitOverwriteCleanup(t *testing.T) {
 	}
 	if usage != 100 {
 		t.Fatalf("expected persisted disk usage 100, got %d", usage)
+	}
+}
+
+func newDiskUsageBackend(t *testing.T, opts ...sia.Option) (*sia.Sia, s3.BucketID) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := sqlite.OpenDatabase(filepath.Join(dir, "s3d.sqlite"), zaptest.NewLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	backend, err := sia.New(t.Context(), testutil.NewMemorySDK(), store, dir, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { backend.Close() })
+	backend.SetDiskSpace(math.MaxUint64, math.MaxUint64)
+	if err := store.CreateUser(testutil.Owner); err != nil {
+		t.Fatal(err)
+	} else if err := store.CreateAccessKey(testutil.Owner, testutil.AccessKeyID, testutil.SecretAccessKey); err != nil {
+		t.Fatal(err)
+	} else if err := store.CreateBucket(testutil.AccessKeyID, "bucket", false); err != nil {
+		t.Fatal(err)
+	}
+	return backend, bucketID(t, store, "bucket")
+}
+
+func TestDiskUsageDrainNudge(t *testing.T) {
+	backend, bid := newDiskUsageBackend(t, sia.WithDiskUsageLimit(1), sia.WithUploadDeadline(0))
+
+	// a copy waiting on its pending source reads it from Sia once flushed
+	if _, err := backend.PutObject(t.Context(), bid, "src", bytes.NewReader([]byte("x")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := backend.CreateMultipartUpload(t.Context(), bid, "copy", s3.CreateMultipartUploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	} else if _, err := backend.UploadPartCopy(t.Context(), bid, "src", s3.NoVersion(), bid, "copy", dst.UploadID, s3.UploadPartCopyOptions{PartNumber: 1}); err != nil {
+		t.Fatal(err)
+	} else if err := backend.AbortMultipartUpload(t.Context(), bid, "copy", dst.UploadID); err != nil {
+		t.Fatal(err)
+	}
+
+	// a put waiting on a pending object flushes it
+	for _, key := range []string{"a", "b"} {
+		if _, err := backend.PutObject(t.Context(), bid, key, bytes.NewReader([]byte("x")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stats, err := backend.UploadStats(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if stats.UploadedObjects < 1 || stats.BufferUsed > 1 {
+		t.Fatal("unexpected", stats)
+	}
+
+	// a multipart upload larger than the limit completes through the S3 API
+	const partSize = int(s3.MinUploadPartSize)
+	s3Tester := testutil.NewTester(t, testutil.WithBackend(backend), testutil.WithServiceOptions(func(o *service.Options) {
+		o.RetryMaxAttempts = 1
+	}))
+	u, err := s3Tester.CreateMultipartUpload(t.Context(), "bucket", "large", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := frand.Bytes(3 * partSize)
+	parts := make([]types.CompletedPart, 3)
+	errs := make([]error, len(parts))
+	var wg sync.WaitGroup
+	for i := range parts {
+		wg.Go(func() {
+			res, err := s3Tester.UploadPart(t.Context(), "bucket", "large", *u.UploadId, int32(i+1), data[i*partSize:(i+1)*partSize])
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			parts[i] = types.CompletedPart{PartNumber: aws.Int32(int32(i + 1)), ETag: res.ETag}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	} else if _, err := s3Tester.CompleteMultipartUpload(t.Context(), "bucket", "large", *u.UploadId, parts); err != nil {
+		t.Fatal(err)
+	}
+
+	// the object has left the buffer once the next put is admitted
+	if _, err := s3Tester.PutObject(t.Context(), "bucket", "c", bytes.NewReader([]byte("x")), nil); err != nil {
+		t.Fatal(err)
+	} else if stats, err := backend.UploadStats(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if stats.BufferUsed > 1 {
+		t.Fatal("unexpected", stats)
+	}
+	obj, err := s3Tester.GetObject(t.Context(), "bucket", "large", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Body.Close()
+	if got, err := io.ReadAll(obj.Body); err != nil {
+		t.Fatal(err)
+	} else if !bytes.Equal(got, data) {
+		t.Fatal("mismatch")
+	}
+}
+
+func TestDiskUsageOwnBytes(t *testing.T) {
+	const limit = s3.MinUploadPartSize + 1
+	backend, bid := newDiskUsageBackend(t, sia.WithDiskUsageLimit(uint64(limit)), sia.WithUploadDisabled())
+	create := func() s3.UploadID {
+		t.Helper()
+		u, err := backend.CreateMultipartUpload(t.Context(), bid, "key", s3.CreateMultipartUploadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.UploadID
+	}
+	data := make([]byte, limit)
+	part := func(id s3.UploadID, number int, size int64) (*s3.UploadPartResult, error) {
+		return backend.UploadPart(t.Context(), bid, "key", id, bytes.NewReader(data[:size]), s3.UploadPartOptions{PartNumber: number, ContentLength: size})
+	}
+
+	a := create()
+	b := create()
+	first, err := part(a, 1, limit-1)
+	if err != nil {
+		t.Fatal(err)
+	} else if _, err := part(b, 1, limit); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := part(a, 2, limit)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("expected second part to wait", err)
+	case <-backend.UploadWake():
+	}
+	if err := backend.AbortMultipartUpload(t.Context(), bid, "key", b); err != nil {
+		t.Fatal(err)
+	} else if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	last, err := part(a, 3, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := md5.Sum(data)
+	parts := []s3.CompleteMultipartPart{
+		{PartNumber: 1, ETag: s3.FormatETag(first.ContentMD5[:], 0)},
+		{PartNumber: 2, ETag: s3.FormatETag(second[:], 0)},
+		{PartNumber: 3, ETag: s3.FormatETag(last.ContentMD5[:], 0)},
+	}
+	if _, err := backend.CompleteMultipartUpload(t.Context(), bid, "key", a, parts, s3.CompleteMultipartUploadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiskUsageFreeSpace(t *testing.T) {
+	const margin = 64 << 20 // 64 MiB
+	backend, store := testutil.NewBackend(t)
+	if err := store.CreateBucket(testutil.AccessKeyID, "bucket", false); err != nil {
+		t.Fatal(err)
+	}
+	bid := bucketID(t, store, "bucket")
+	backend.SetDiskUsageTimeout(0)
+	backend.SetDiskSpace(margin, margin+1)
+	body := bytes.NewReader([]byte("x"))
+	put := func(length, bound int64) error {
+		_, err := backend.PutObject(t.Context(), bid, "key", body, s3.PutObjectOptions{ContentLength: length, MaxContentLength: bound})
+		return err
+	}
+	if err := put(1, 0); !errors.Is(err, s3errs.ErrSlowDown) {
+		t.Fatal("unexpected", err)
+	}
+	select {
+	case <-backend.UploadWake():
+	default:
+		t.Fatal("missing upload wake")
+	}
+	if err := put(2, 0); !errors.Is(err, s3errs.ErrEntityTooLarge) {
+		t.Fatal("unexpected", err)
+	} else if err := put(-1, 2); !errors.Is(err, s3errs.ErrSlowDown) {
+		t.Fatal("unexpected", err)
+	} else if body.Len() != 1 {
+		t.Fatal("read rejected body")
+	}
+
+	backend.SetDiskSpace(0, 0)
+	if err := put(2, 0); !errors.Is(err, s3errs.ErrSlowDown) {
+		t.Fatal("unexpected", err)
+	} else if _, err := backend.PutObject(t.Context(), bid, "empty", bytes.NewReader(nil), s3.PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	backend.SetDiskSpace(margin+1, margin+1)
+	if err := put(1, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// a copy fails when its source is replaced while it waits
+	dst, err := backend.CreateMultipartUpload(t.Context(), bid, "copy", s3.CreateMultipartUploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-backend.UploadWake():
+	default:
+	}
+	backend.SetDiskUsageTimeout(time.Minute)
+	backend.SetDiskSpace(0, 0)
+	done := make(chan error, 1)
+	go func() {
+		_, err := backend.UploadPartCopy(t.Context(), bid, "key", s3.NoVersion(), bid, "copy", dst.UploadID, s3.UploadPartCopyOptions{PartNumber: 1})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("expected copy to wait", err)
+	case <-backend.UploadWake():
+	}
+	backend.SetDiskSpace(margin+1, margin+1)
+	if _, err := backend.PutObject(t.Context(), bid, "key", bytes.NewReader([]byte("y")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
+		t.Fatal(err)
+	} else if err := <-done; !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("unexpected", err)
 	}
 }
 

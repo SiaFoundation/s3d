@@ -63,6 +63,7 @@ const (
 	// defaultDiskUsageTimeout is the maximum time a request waits for disk
 	// space to become available before failing with ErrSlowDown.
 	defaultDiskUsageTimeout = 2 * time.Minute
+	diskFreeMargin          = 64 << 20 // 64 MiB
 
 	// UploadsDirectory is the directory name used for storing pending uploads.
 	UploadsDirectory = "uploads"
@@ -160,12 +161,14 @@ type Sia struct {
 	slabSize         int64
 	diskUsageLimit   uint64
 	diskUsageTimeout time.Duration
+	diskSpace        func(string) (free, capacity uint64, err error)
 
 	diskUsageMu   sync.Mutex
 	diskUsageWake chan struct{}
 	diskUsage     uint64
 
 	uploadMu          sync.Mutex
+	uploadWake        chan struct{}
 	uploadDisabled    bool
 	uploadOptimalSize int64
 	uploadWastePct    float64
@@ -281,7 +284,7 @@ type Store interface {
 	CreateMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID, meta map[string]string, tags s3.TagSet, lock *s3.ObjectLockState, checksum objects.MultipartChecksum) error
 	CompleteMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID, parts []objects.Part, checksum *s3.ObjectChecksum, preconditions s3.ObjectPreconditions) (string, objects.OrphanedFile, []objects.Part, error)
 	GetPart(bucket s3.BucketID, name string, uploadID s3.UploadID, partNumber int) (*objects.MultipartPart, error)
-	HasMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID) (hasParts bool, err error)
+	MultipartUploadSize(bucket s3.BucketID, name string, uploadID s3.UploadID) (uint64, error)
 	ListMultipartUploads(bucket s3.BucketID, prefix s3.Prefix, page s3.ListMultipartUploadsPage) (*s3.ListMultipartUploadsResult, error)
 	ListParts(bucket s3.BucketID, name string, uploadID s3.UploadID, partNumberMarker int, maxParts int64) (*s3.ListPartsResult, error)
 	MultipartParts(bucket s3.BucketID, name string, uploadID s3.UploadID) (objects.MultipartChecksum, []objects.Part, error)
@@ -329,12 +332,14 @@ func New(ctx context.Context, sdk SDK, store Store, directory string, opts ...Op
 		lifecycleLoopInterval: defaultLifecycleLoopInterval,
 		lifecycleDayDuration:  defaultLifecycleDayDuration,
 		diskUsageTimeout:      defaultDiskUsageTimeout,
+		diskSpace:             diskSpace,
 		lockedUploads:         make(map[string]*lockedUpload),
 
 		logger: zap.NewNop(),
 		tg:     threadgroup.New(),
 	}
 	sia.diskUsageWake = make(chan struct{})
+	sia.uploadWake = make(chan struct{}, 1)
 	sia.pinWake = make(chan struct{}, 1)
 	sia.orphanWake = make(chan struct{}, 1)
 	sia.snapshotWake = make(chan struct{}, 1)
