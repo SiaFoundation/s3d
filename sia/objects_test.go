@@ -1881,7 +1881,7 @@ func TestDiskUsageDrainNudge(t *testing.T) {
 		t.Fatal(err)
 	} else if stats, err := backend.UploadStats(t.Context()); err != nil {
 		t.Fatal(err)
-	} else if stats.BufferUsed > 1 {
+	} else if stats.MultipartSize != 0 || stats.BufferUsed > 1 {
 		t.Fatal("unexpected", stats)
 	}
 	obj, err := s3Tester.GetObject(t.Context(), "bucket", "large", nil)

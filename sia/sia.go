@@ -126,9 +126,8 @@ func WithLifecycleDayDuration(d time.Duration) Option {
 	}
 }
 
-// WithDiskUsageLimit sets the maximum number of bytes that can be stored on
-// disk pending upload to Sia. When the limit is reached, new uploads block
-// until existing data has been offloaded. A value of 0 disables the limit.
+// WithDiskUsageLimit makes writes wait when buffered logical bytes, excluding parts already stored for the same upload,
+// reach the limit. Zero disables this threshold but not the free space check.
 func WithDiskUsageLimit(limit uint64) Option {
 	return func(s *Sia) {
 		s.diskUsageLimit = limit
