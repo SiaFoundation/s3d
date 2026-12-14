@@ -363,6 +363,13 @@ environment:
 Start the service with `docker compose up -d`. Run `docker compose logs s3d`
 and check that the latest `server started` message shows `/data/restored/s3d.db`.
 
+For an interactive restore into a fresh container, copy the `s3d` service in
+`docker-compose.yml` as `s3d-restored` with its own volume and run
+`docker compose run --rm -it s3d-restored snapshots restore`. The prompt
+defaults to `/data`, the container's data directory. Relative paths resolve
+against the container's working directory `/`, so type absolute paths under
+`/data`.
+
 #### Resuming scheduled snapshots
 
 Scheduled snapshots are disabled in the restored database. If you used them,
