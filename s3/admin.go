@@ -653,9 +653,6 @@ func (s *s3) handleCreateBucket(jc jape.Context) {
 	} else if req.Owner == "" {
 		jc.Error(errors.New("owner is required"), http.StatusBadRequest)
 		return
-	} else if err := auth.ValidateUserName(req.Owner); err != nil {
-		jc.Error(err, http.StatusBadRequest)
-		return
 	} else if err := ValidateBucketName(req.Name); err != nil {
 		jc.Error(err, http.StatusBadRequest)
 		return

@@ -361,7 +361,7 @@ paths:
         "200":
           description: The bucket was created.
         "400":
-          description: The request body could not be parsed, the owner is empty or invalid, or the bucket name is invalid.
+          description: The request body could not be parsed, the owner is empty, or the bucket name is invalid.
         "404":
           description: No user with the owner's name exists.
         "409":
@@ -1137,6 +1137,7 @@ components:
               type: integer
     LifecycleFilter:
       type: object
+      additionalProperties: false
       properties:
         prefix:
           type: string
@@ -1150,6 +1151,7 @@ components:
           format: int64
         and:
           type: object
+          additionalProperties: false
           properties:
             prefix:
               type: string
@@ -1165,6 +1167,7 @@ components:
               format: int64
     LifecycleTag:
       type: object
+      additionalProperties: false
       required:
         - key
       properties:

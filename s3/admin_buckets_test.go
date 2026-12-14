@@ -101,7 +101,7 @@ func TestAdminBuckets(t *testing.T) {
 	}
 
 	// an unknown owner is not found
-	if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "other", Owner: "nobody"}); s != http.StatusNotFound {
+	if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "other", Owner: "missing owner"}); s != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", s)
 	}
 
@@ -115,8 +115,6 @@ func TestAdminBuckets(t *testing.T) {
 	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "Bad_Name", Owner: "alice"}); s != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", s)
 	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "other"}); s != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", s)
-	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "other", Owner: "a/b"}); s != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", s)
 	}
 
@@ -146,6 +144,16 @@ func TestAdminBuckets(t *testing.T) {
 		t.Fatalf("expected 404, got %d", s)
 	} else if buckets := listBuckets(); len(buckets) != 1 || buckets[0].Name != "photos" {
 		t.Fatal("unexpected buckets", buckets)
+	}
+
+	if s := status(http.MethodPost, "/users", s3.CreateUserRequest{Name: "Legacy Owner"}); s != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", s)
+	} else if err := store.CreateUser("Legacy Owner"); err != nil {
+		t.Fatal(err)
+	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Name: "archive", Owner: "legacy owner"}); s != http.StatusOK {
+		t.Fatalf("expected 200, got %d", s)
+	} else if bucket := getBucket("archive"); bucket.Owner != "Legacy Owner" {
+		t.Fatal("unexpected owner", bucket.Owner)
 	}
 }
 
@@ -242,6 +250,24 @@ func TestAdminBucketConfig(t *testing.T) {
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Sometimes","filter":{"prefix":""},"expiration":{"days":1}}]}`, http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", "not json", http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{"prefix":"logs\u0001/"},"expiration":{"days":1}}]}`, http.StatusBadRequest)
+	for _, filter := range []string{
+		`{"objectSizeLessThan":null}`,
+		`{"prefix":null}`,
+		`{"tag":null}`,
+		`{"tag":{"key":"team","value":null}}`,
+		`{"and":null}`,
+		`{"and":{"prefix":"logs/","objectSizeGreaterThan":null}}`,
+		`{"and":{"prefix":"logs/","tags":null}}`,
+		`{"prefx":"logs/"}`,
+	} {
+		expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":`+filter+`,"expiration":{"days":1}}]}`, http.StatusBadRequest)
+	}
+	var stored s3.LifecycleConfiguration
+	decode(expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusOK), &stored)
+	if !reflect.DeepEqual(stored, config) {
+		t.Fatal("unexpected lifecycle configuration", stored)
+	}
+	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{},"expiration":{"days":1}}]}`, http.StatusOK)
 	expectStatus(http.MethodDelete, "/buckets/photos/lifecycle", "", http.StatusOK)
 	expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusNotFound)
 
