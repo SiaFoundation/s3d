@@ -2,6 +2,7 @@ package s3
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,9 @@ var (
 
 // the default page size of the admin object listings
 const defaultAdminListLimit = 100
+
+// the largest admin request body, the same limit jape.Context.Decode uses
+const maxAdminJSONBody = 1e7 // 10 MB
 
 // AdminBackend defines the interface the admin API is served from. Bucket
 // configuration and listings are served through the embedded [Backend].
@@ -451,6 +455,28 @@ func (s *s3) handlePrometheus(jc jape.Context) {
 	}
 }
 
+// decodeAdminJSON decodes a request body into v like jc.Decode, but rejects
+// unknown fields and anything after the first JSON value.
+func decodeAdminJSON(jc jape.Context, v any) error {
+	jc.Request.Body = http.MaxBytesReader(jc.ResponseWriter, jc.Request.Body, maxAdminJSONBody)
+	dec := json.NewDecoder(jc.Request.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		_, err = dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		} else if err == nil {
+			err = errors.New("unexpected data after JSON value")
+		}
+	}
+	var tooLargeErr *http.MaxBytesError
+	if errors.As(err, &tooLargeErr) {
+		return jc.Error(errors.New("request body too large"), http.StatusRequestEntityTooLarge)
+	}
+	return jc.Error(fmt.Errorf("couldn't decode request type (%T): %w", v, err), http.StatusBadRequest)
+}
+
 // handleGetUploadStats serves the background upload pipeline stats as JSON.
 func (s *s3) handleGetUploadStats(jc jape.Context) {
 	stats, err := s.admin.UploadStats(jc.Request.Context())
@@ -513,7 +539,7 @@ func (s *s3) handleGetSnapshotSchedule(jc jape.Context) {
 // the time of the request.
 func (s *s3) handleUpdateSnapshotSchedule(jc jape.Context) {
 	var sched SnapshotSchedule
-	if jc.Decode(&sched) != nil {
+	if decodeAdminJSON(jc, &sched) != nil {
 		return
 	}
 	sched.Expression = strings.TrimSpace(sched.Expression)
@@ -543,7 +569,7 @@ func (s *s3) handleListUsers(jc jape.Context) {
 // handleCreateUser creates a user.
 func (s *s3) handleCreateUser(jc jape.Context) {
 	var req CreateUserRequest
-	if jc.Decode(&req) != nil {
+	if decodeAdminJSON(jc, &req) != nil {
 		return
 	} else if req.Name == "" {
 		jc.Error(errors.New("name is required"), http.StatusBadRequest)
@@ -598,7 +624,7 @@ func (s *s3) handleListAccessKeys(jc jape.Context) {
 // handleCreateAccessKey creates an access key pair for a user.
 func (s *s3) handleCreateAccessKey(jc jape.Context) {
 	var req CreateAccessKeyRequest
-	if jc.Decode(&req) != nil {
+	if decodeAdminJSON(jc, &req) != nil {
 		return
 	} else if req.UserName == "" {
 		jc.Error(errors.New("userName is required"), http.StatusBadRequest)
@@ -648,7 +674,7 @@ func (s *s3) handleListBuckets(jc jape.Context) {
 // handleCreateBucket creates a bucket on behalf of a user.
 func (s *s3) handleCreateBucket(jc jape.Context) {
 	var req CreateBucketRequest
-	if jc.Decode(&req) != nil {
+	if decodeAdminJSON(jc, &req) != nil {
 		return
 	} else if req.Owner == "" {
 		jc.Error(errors.New("owner is required"), http.StatusBadRequest)
@@ -759,7 +785,7 @@ func (s *s3) handlePutBucketLifecycle(jc jape.Context) {
 		return
 	}
 	var config LifecycleConfiguration
-	if jc.Decode(&config) != nil {
+	if decodeAdminJSON(jc, &config) != nil {
 		return
 	} else if checkS3(jc, "invalid lifecycle configuration", config.Validate()) != nil {
 		return
@@ -806,7 +832,7 @@ func (s *s3) handlePutBucketTagging(jc jape.Context) {
 			Value *string `json:"value"`
 		} `json:"tags"`
 	}
-	if jc.Decode(&req) != nil {
+	if decodeAdminJSON(jc, &req) != nil {
 		return
 	} else if req.Tags == nil {
 		jc.Error(errors.New("tags is required"), http.StatusBadRequest)
@@ -855,7 +881,7 @@ func (s *s3) handlePutBucketVersioning(jc jape.Context) {
 		return
 	}
 	var req BucketVersioning
-	if jc.Decode(&req) != nil {
+	if decodeAdminJSON(jc, &req) != nil {
 		return
 	} else if !validVersioningStatus(req.Status) {
 		jc.Error(fmt.Errorf("status must be %q or %q", VersioningStatusEnabled, VersioningStatusSuspended), http.StatusBadRequest)
@@ -885,7 +911,7 @@ func (s *s3) handlePutBucketObjectLock(jc jape.Context) {
 		return
 	}
 	var config ObjectLockConfiguration
-	if jc.Decode(&config) != nil {
+	if decodeAdminJSON(jc, &config) != nil {
 		return
 	} else if checkS3(jc, "invalid object lock configuration", config.Validate()) != nil {
 		return

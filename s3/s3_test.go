@@ -213,9 +213,9 @@ func TestSnapshotSchedule(t *testing.T) {
 	}
 
 	before := time.Now().Truncate(time.Second)
-	request(http.MethodPut, `{"expression":"@daily","keepDaily":7,"since":"2099-01-01T00:00:00Z"}`, http.StatusOK)
+	request(http.MethodPut, "{\"expression\":\"@daily\",\"keepDaily\":7,\"keepWeekly\":4,\"keepMonthly\":12,\"since\":\"2099-01-01T00:00:00Z\"}\n\t", http.StatusOK)
 	sched := readSchedule()
-	if sched.Expression != "@daily" || sched.KeepDaily != 7 || sched.KeepWeekly != 0 || sched.KeepMonthly != 0 {
+	if sched.Expression != "@daily" || sched.KeepDaily != 7 || sched.KeepWeekly != 4 || sched.KeepMonthly != 12 {
 		t.Fatal("unexpected", sched)
 	} else if sched.Since.Before(before) || sched.Since.After(time.Now()) {
 		t.Fatal("unexpected", sched.Since)
@@ -231,6 +231,10 @@ func TestSnapshotSchedule(t *testing.T) {
 		t.Fatal("mismatch", persisted, sched)
 	}
 
+	request(http.MethodPut, `{"expression":""} garbage`, http.StatusBadRequest)
+	request(http.MethodPut, `{"expression":""}{}`, http.StatusBadRequest)
+	request(http.MethodPut, `{"expression":"","extra":true}`, http.StatusBadRequest)
+	request(http.MethodPut, `{"expression":""}`+strings.Repeat(" ", 1e7), http.StatusRequestEntityTooLarge)
 	request(http.MethodPut, `{"expression":"@daily"}`, http.StatusBadRequest)
 	request(http.MethodPut, `{"expression":"@daily","keepDaily":-1}`, http.StatusBadRequest)
 	request(http.MethodPut, `{"expression":"invalid","keepDaily":1}`, http.StatusBadRequest)
@@ -400,6 +404,9 @@ func TestUsers(t *testing.T) {
 		t.Fatal("unexpected users", users)
 	}
 
+	if s := status(http.MethodPost, "/users", map[string]string{"name": "alice", "extra": "value"}); s != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", s)
+	}
 	if s := status(http.MethodPost, "/users", s3.CreateUserRequest{Name: "alice"}); s != http.StatusOK {
 		t.Fatalf("expected 200, got %d", s)
 	}
@@ -505,6 +512,12 @@ func TestAccessKeys(t *testing.T) {
 		return keys, strings.TrimSpace(string(body))
 	}
 
+	resp := adminRequest(t, httpClient, http.MethodPost, baseURL+"/keys", map[string]string{"userName": testutil.Owner, "extra": "value"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", resp.StatusCode)
+	}
+
 	// the pair is generated when the request omits it
 	generated, status := createKey(s3.CreateAccessKeyRequest{UserName: testutil.Owner})
 	if status != http.StatusOK {
@@ -554,7 +567,7 @@ func TestAccessKeys(t *testing.T) {
 	}
 
 	// deleting the key makes it unknown
-	resp := adminRequest(t, httpClient, http.MethodDelete, baseURL+"/keys/"+generated.AccessKeyID, nil)
+	resp = adminRequest(t, httpClient, http.MethodDelete, baseURL+"/keys/"+generated.AccessKeyID, nil)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
