@@ -4,7 +4,7 @@ info:
   description: >
     s3d serves an admin API on a separate HTTP address for monitoring the background upload pipeline and managing users and access keys. It is always enabled and defaults to 127.0.0.1:8001. Requests are authenticated via HTTP Basic authentication using the configured admin password; the username is ignored.
 
-    JSON request bodies with unknown fields or data after the first JSON value return 400. Trailing whitespace is allowed.
+    JSON field names are case sensitive. Unknown or duplicate fields, invalid UTF-8 and data after the first JSON value return 400. Trailing whitespace is allowed. Omit optional fields instead of sending null. Bucket policy documents follow the S3 policy parser's rules.
 
   version: 0.3.1-beta.0
 servers:

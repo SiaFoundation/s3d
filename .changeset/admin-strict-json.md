@@ -2,6 +2,6 @@
 default: patch
 ---
 
-# Reject unknown fields and trailing JSON in admin requests, including user and key creation
+# Enforce strict JSON in admin requests
 
-A misspelled field used to be silently ignored, so a lifecycle rule with a typo in its filter could expire every object in the bucket. Clients that send extra fields, for example to `POST /users` or `POST /keys`, now get a 400 and must remove them.
+Admin requests, including `POST /users` and `POST /keys`, now return 400 for unknown, miscapitalized or duplicate fields, explicit nulls, invalid UTF-8 or trailing data. Use the documented field names and omit unused optional fields. Bucket policies still use the S3 policy parser.

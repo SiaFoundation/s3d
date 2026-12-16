@@ -2,7 +2,8 @@ package s3
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,13 @@ const defaultAdminListLimit = 100
 
 // the largest admin request body, the same limit jape.Context.Decode uses
 const maxAdminJSONBody = 1e7 // 10 MB
+
+var rejectAdminNulls = json.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+	if dec.PeekKind() == 'n' {
+		return errors.New("null is not allowed in admin requests")
+	}
+	return errors.ErrUnsupported
+})
 
 // AdminBackend defines the interface the admin API is served from. Bucket
 // configuration and listings are served through the embedded [Backend].
@@ -458,17 +466,10 @@ func (s *s3) handlePrometheus(jc jape.Context) {
 // decodeAdminJSON decodes a request body into v like jc.Decode, but rejects
 // unknown fields and anything after the first JSON value.
 func decodeAdminJSON(jc jape.Context, v any) error {
-	jc.Request.Body = http.MaxBytesReader(jc.ResponseWriter, jc.Request.Body, maxAdminJSONBody)
-	dec := json.NewDecoder(jc.Request.Body)
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
+	body := http.MaxBytesReader(jc.ResponseWriter, jc.Request.Body, maxAdminJSONBody)
+	err := json.UnmarshalRead(body, v, json.RejectUnknownMembers(true), json.WithUnmarshalers(rejectAdminNulls))
 	if err == nil {
-		_, err = dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		} else if err == nil {
-			err = errors.New("unexpected data after JSON value")
-		}
+		return nil
 	}
 	var tooLargeErr *http.MaxBytesError
 	if errors.As(err, &tooLargeErr) {
