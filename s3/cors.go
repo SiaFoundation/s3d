@@ -3,7 +3,9 @@ package s3
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,41 +18,20 @@ import (
 
 const (
 	maxCORSConfigurationSize  = 64 << 10 // 64 KiB
-	maxCORSRequestHeadersSize = 8 << 10  // 8 KiB
+	maxCORSRequestHeaders     = 128
+	maxCORSRequestHeadersSize = 8 << 10 // 8 KiB
 	maxCORSRules              = 100
 	maxCORSRuleID             = 255
 )
 
 var corsMethods = []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodHead}
 
-// Types related to bucket CORS routes
-type (
-	// CORSConfiguration is the S3 bucket CORS configuration document.
-	//
-	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketCors.html
-	CORSConfiguration struct {
-		XMLName xml.Name   `xml:"CORSConfiguration"`
-		Xmlns   string     `xml:"xmlns,attr,omitempty"`
-		Rules   []CORSRule `xml:"CORSRule"`
-	}
-
-	// CORSRule is a single CORS rule.
-	//
-	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_CORSRule.html
-	CORSRule struct {
-		ID             string   `xml:"ID,omitempty"`
-		AllowedOrigins []string `xml:"AllowedOrigin"`
-		AllowedMethods []string `xml:"AllowedMethod"`
-		AllowedHeaders []string `xml:"AllowedHeader"`
-		ExposeHeaders  []string `xml:"ExposeHeader"`
-		MaxAgeSeconds  *int32   `xml:"MaxAgeSeconds,omitempty"`
-	}
-)
-
 // Validate checks the configuration against the rules S3 enforces.
 func (c CORSConfiguration) Validate() error {
-	if len(c.Rules) == 0 || len(c.Rules) > maxCORSRules {
-		return fmt.Errorf("CORS configuration must contain between 1 and %d rules: %w", maxCORSRules, s3errs.ErrMalformedXML)
+	if len(c.Rules) == 0 {
+		return fmt.Errorf("CORS configuration must contain at least one rule: %w", s3errs.ErrMalformedXML)
+	} else if len(c.Rules) > maxCORSRules {
+		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("The number of CORS rules must not exceed %d.", maxCORSRules))
 	}
 	for _, rule := range c.Rules {
 		if err := rule.validate(); err != nil {
@@ -66,27 +47,95 @@ func (r CORSRule) validate() error {
 	} else if len(r.AllowedMethods) == 0 {
 		return fmt.Errorf("CORS rule must specify an AllowedMethod: %w", s3errs.ErrMalformedXML)
 	} else if utf8.RuneCountInString(r.ID) > maxCORSRuleID {
-		return fmt.Errorf("CORS rule ID must not exceed %d characters: %w", maxCORSRuleID, s3errs.ErrMalformedXML)
+		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("The ID of a CORS rule must not exceed %d characters.", maxCORSRuleID))
 	} else if r.MaxAgeSeconds != nil && *r.MaxAgeSeconds < 0 {
 		return fmt.Errorf("MaxAgeSeconds must not be negative: %w", s3errs.ErrMalformedXML)
 	}
 
 	for _, method := range r.AllowedMethods {
 		if !slices.Contains(corsMethods, method) {
-			return fmt.Errorf("unsupported AllowedMethod %q: %w", method, s3errs.ErrMalformedXML)
+			return s3errs.ErrInvalidRequest.WithDescription("Found unsupported HTTP method in CORS config. Unsupported method is " + method)
 		}
 	}
 	for _, origin := range r.AllowedOrigins {
-		if strings.Count(origin, "*") > 1 {
-			return fmt.Errorf("AllowedOrigin %q may contain at most one wildcard: %w", origin, s3errs.ErrMalformedXML)
+		if origin == "" {
+			return fmt.Errorf("AllowedOrigin must not be empty: %w", s3errs.ErrMalformedXML)
+		} else if strings.Count(origin, "*") > 1 {
+			return s3errs.ErrInvalidRequest.WithDescription(`AllowedOrigin "` + origin + `" must not contain more than one wildcard.`)
 		}
 	}
 	for _, header := range r.AllowedHeaders {
-		if strings.Count(header, "*") > 1 {
-			return fmt.Errorf("AllowedHeader %q may contain at most one wildcard: %w", header, s3errs.ErrMalformedXML)
+		if header == "" {
+			return fmt.Errorf("AllowedHeader must not be empty: %w", s3errs.ErrMalformedXML)
+		} else if strings.Count(header, "*") > 1 {
+			return s3errs.ErrInvalidRequest.WithDescription(`AllowedHeader "` + header + `" must not contain more than one wildcard.`)
+		}
+	}
+	for _, header := range r.ExposeHeaders {
+		if strings.Contains(header, "*") {
+			return s3errs.ErrInvalidRequest.WithDescription(`ExposeHeader "` + header + `" contains wildcard. We currently do not support wildcard for ExposeHeader.`)
 		}
 	}
 	return nil
+}
+
+func parseCORSXML(body []byte) (CORSConfiguration, error) {
+	d := xml.NewDecoder(bytes.NewReader(body))
+	start, err := nextXMLElement(d)
+	if err != nil {
+		return CORSConfiguration{}, s3errs.ErrMalformedXML
+	}
+	var root tagXMLNode
+	if err := d.DecodeElement(&root, &start); err != nil {
+		return CORSConfiguration{}, s3errs.ErrMalformedXML
+	} else if _, err := nextXMLElement(d); !errors.Is(err, io.EOF) {
+		return CORSConfiguration{}, fmt.Errorf("content after the CORSConfiguration element: %w", s3errs.ErrMalformedXML)
+	}
+
+	if !validTagXMLNode(root, root.XMLName.Space) {
+		return CORSConfiguration{}, fmt.Errorf("unexpected namespace or attribute: %w", s3errs.ErrMalformedXML)
+	} else if root.XMLName.Local != "CORSConfiguration" || strings.TrimSpace(root.Text) != "" {
+		return CORSConfiguration{}, fmt.Errorf("unexpected root element %q: %w", root.XMLName.Local, s3errs.ErrMalformedXML)
+	}
+
+	var config CORSConfiguration
+	for _, node := range root.Children {
+		if node.XMLName.Local != "CORSRule" || strings.TrimSpace(node.Text) != "" {
+			return CORSConfiguration{}, fmt.Errorf("unknown CORSConfiguration element %q: %w", node.XMLName.Local, s3errs.ErrMalformedXML)
+		}
+		var rule CORSRule
+		seen := make(map[string]bool)
+		for _, child := range node.Children {
+			if len(child.Children) != 0 || seen[child.XMLName.Local] {
+				return CORSConfiguration{}, fmt.Errorf("unexpected or repeated CORSRule element %q: %w", child.XMLName.Local, s3errs.ErrMalformedXML)
+			}
+			switch child.XMLName.Local {
+			case "ID":
+				seen["ID"] = true
+				rule.ID = child.Text
+			case "AllowedOrigin":
+				rule.AllowedOrigins = append(rule.AllowedOrigins, strings.TrimSpace(child.Text))
+			case "AllowedMethod":
+				rule.AllowedMethods = append(rule.AllowedMethods, child.Text)
+			case "AllowedHeader":
+				rule.AllowedHeaders = append(rule.AllowedHeaders, strings.TrimSpace(child.Text))
+			case "ExposeHeader":
+				rule.ExposeHeaders = append(rule.ExposeHeaders, child.Text)
+			case "MaxAgeSeconds":
+				seen["MaxAgeSeconds"] = true
+				n, err := strconv.ParseInt(strings.TrimSpace(child.Text), 10, 32)
+				if err != nil {
+					return CORSConfiguration{}, fmt.Errorf("invalid MaxAgeSeconds %q: %w", child.Text, s3errs.ErrMalformedXML)
+				}
+				maxAge := int32(n)
+				rule.MaxAgeSeconds = &maxAge
+			default:
+				return CORSConfiguration{}, fmt.Errorf("unknown CORSRule element %q: %w", child.XMLName.Local, s3errs.ErrMalformedXML)
+			}
+		}
+		config.Rules = append(config.Rules, rule)
+	}
+	return config, nil
 }
 
 func matchCORSPattern(pattern, value string) bool {
@@ -155,13 +204,13 @@ func corsRequestHeaders(values []string) ([]string, bool) {
 			header = strings.Trim(header, " \t")
 			if header == "" {
 				continue
-			} else if strings.Trim(header, tokenChars) != "" {
+			} else if strings.Trim(header, tokenChars) != "" || len(headers) == maxCORSRequestHeaders {
 				return nil, false
 			}
 			headers = append(headers, header)
 		}
 	}
-	return headers, len(headers) != 0
+	return headers, true
 }
 
 func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
@@ -178,7 +227,7 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 		if origin == "" {
 			w.Header().Add("Vary", "Origin")
 			if preflight && bucket != "" {
-				writeErrorResponse(w, r, s3errs.ErrInvalidRequest)
+				writeErrorResponse(w, r, s3errs.ErrBadRequestMissingOrigin)
 				return
 			}
 			handler.ServeHTTP(w, r)
@@ -223,13 +272,13 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method")
 			method = r.Header.Get("Access-Control-Request-Method")
 			if method == "" {
-				writeErrorResponse(w, r, s3errs.ErrInvalidRequest)
+				writeErrorResponse(w, r, s3errs.ErrAccessForbidden)
 				return
 			}
 			var ok bool
 			headers, ok = corsRequestHeaders(r.Header.Values("Access-Control-Request-Headers"))
 			if !ok {
-				writeErrorResponse(w, r, s3errs.ErrCORSForbidden)
+				writeErrorResponse(w, r, s3errs.ErrAccessForbidden)
 				return
 			}
 		} else {
@@ -255,7 +304,7 @@ func (s *s3) corsMiddleware(handler http.Handler) http.Handler {
 		}
 		if preflight {
 			if rule == nil {
-				writeErrorResponse(w, r, s3errs.ErrCORSForbidden)
+				writeErrorResponse(w, r, s3errs.ErrAccessForbidden)
 			} else {
 				w.WriteHeader(http.StatusOK)
 			}
@@ -292,11 +341,10 @@ func (s *s3) putBucketCORS(w http.ResponseWriter, r *http.Request, access *bucke
 	} else if len(body) > maxCORSConfigurationSize {
 		return s3errs.ErrMalformedXML
 	}
-	var config CORSConfiguration
-	if err := decodeXMLBody(bytes.NewReader(body), &config); err != nil {
+	config, err := parseCORSXML(body)
+	if err != nil {
 		return err
-	}
-	if err := config.Validate(); err != nil {
+	} else if err := config.Validate(); err != nil {
 		return err
 	}
 

@@ -38,6 +38,7 @@ func ErrorCode(err error) string {
 var (
 	ErrAccessControlListNotSupported                  = Error{"AccessControlListNotSupported", "The bucket does not allow ACLs.", http.StatusBadRequest}
 	ErrAccessDenied                                   = Error{"AccessDenied", "Access denied.", http.StatusForbidden}
+	ErrAccessForbidden                                = Error{"AccessForbidden", "CORSResponse: This CORS request is not allowed. This is usually because the evaluation of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec.", http.StatusForbidden}
 	ErrAccessPointAlreadyOwnedByYou                   = Error{"AccessPointAlreadyOwnedByYou", "An access point with the same name already exists in your account.", http.StatusConflict}
 	ErrAccountProblem                                 = Error{"AccountProblem", "There is a problem with your AWS account preventing the operation.", http.StatusForbidden}
 	ErrAllAccessDisabled                              = Error{"AllAccessDisabled", "All access to this Amazon S3 resource has been disabled.", http.StatusForbidden}
@@ -52,7 +53,6 @@ var (
 	ErrClientTokenConflict                            = Error{"ClientTokenConflict", "Multi-Region Access Point idempotency token was already used for a different request.", http.StatusConflict}
 	ErrConnectionClosedByRequester                    = Error{"ConnectionClosedByRequester", "Error while reading WriteGetObjectResponse body; returned to original caller.", http.StatusBadRequest}
 	ErrConditionalRequestConflict                     = Error{"ConditionalRequestConflict", "A conflicting operation occurred (e.g., during PutObject or MPU).", http.StatusConflict}
-	ErrCORSForbidden                                  = Error{"AccessForbidden", "CORSResponse: This CORS request is not allowed. This is usually because the evaluation of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec.", http.StatusForbidden}
 	ErrCredentialsNotSupported                        = Error{"CredentialsNotSupported", "This request does not support credentials.", http.StatusBadRequest}
 	ErrCrossLocationLoggingProhibited                 = Error{"CrossLocationLoggingProhibited", "Cross-Region logging is not allowed.", http.StatusForbidden}
 	ErrDeviceNotActiveError                           = Error{"DeviceNotActiveError", "The device is not currently active.", http.StatusBadRequest}
@@ -185,6 +185,7 @@ var (
 	ErrMalformedPolicyResource     = Error{"MalformedPolicy", "Policy has invalid resource.", http.StatusBadRequest}
 
 	ErrBadRequestBucketTagCount           = Error{"BadRequest", "Bucket tag count cannot be greater than 50", http.StatusBadRequest}
+	ErrBadRequestMissingOrigin            = Error{"BadRequest", "Insufficient information. Origin request header needed.", http.StatusBadRequest}
 	ErrBadRequestObjectTagCount           = Error{"BadRequest", "Object tags cannot be greater than 10", http.StatusBadRequest}
 	ErrInvalidArgumentEncodingType        = Error{"InvalidArgument", "Invalid Encoding Method specified in Request", http.StatusBadRequest}
 	ErrInvalidArgumentLegalHold           = Error{"InvalidArgument", "Legal Hold must be either of 'ON' or 'OFF'", http.StatusBadRequest}

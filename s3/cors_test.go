@@ -171,23 +171,39 @@ func TestBucketCORSValidation(t *testing.T) {
 		return []types.CORSRule{r}
 	}
 
+	assertInvalidRequest := func(err error, description string) {
+		t.Helper()
+		testutil.AssertS3Error(t, s3errs.ErrInvalidRequest, err)
+		if !strings.Contains(err.Error(), description) {
+			t.Fatal("unexpected description", err)
+		}
+	}
+
 	// too many rules
 	tooMany := make([]types.CORSRule, 101)
 	for i := range tooMany {
 		tooMany[i] = valid
 	}
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(tooMany))
+	assertInvalidRequest(putCORS(tooMany), "The number of CORS rules must not exceed 100.")
 
 	// unsupported method
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedMethods = []string{"PATCH"} })))
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedMethods = []string{"PATCH"} })), "Found unsupported HTTP method in CORS config. Unsupported method is PATCH")
 
 	// more than one wildcard
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{"https://*.*.com"} })))
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{"x-*-*"} })))
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{"https://*.*.com"} })), `AllowedOrigin "https://*.*.com" must not contain more than one wildcard.`)
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{"x-*-*"} })), `AllowedHeader "x-*-*" must not contain more than one wildcard.`)
+
+	// wildcard in an exposed header
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ExposeHeaders = []string{"*"} })), `ExposeHeader "*" contains wildcard. We currently do not support wildcard for ExposeHeader.`)
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ExposeHeaders = []string{"x-amz-meta-*"} })), `ExposeHeader "x-amz-meta-*" contains wildcard.`)
+
+	// empty origin or header
+	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{" \n"} })))
+	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{""} })))
 
 	// ID too long
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("a", 256)) })))
-	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 256)) })))
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("a", 256)) })), "The ID of a CORS rule must not exceed 255 characters.")
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 256)) })), "The ID of a CORS rule must not exceed 255 characters.")
 
 	// document too large
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{strings.Repeat("a", 64<<10)} })))
@@ -202,6 +218,20 @@ func TestBucketCORSValidation(t *testing.T) {
 	// the ID limit counts characters, not bytes
 	if err := putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 255)) })); err != nil {
 		t.Fatal(err)
+	}
+
+	// origins and headers are trimmed
+	if err := putCORS(rule(func(r *types.CORSRule) {
+		r.AllowedOrigins = []string{"\n  https://app.example\n"}
+		r.AllowedHeaders = []string{" x-amz-* "}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.GetBucketCors(t.Context(), &service.GetBucketCorsInput{Bucket: aws.String(bucket)})
+	if err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(resp.CORSRules[0].AllowedOrigins, []string{"https://app.example"}) || !reflect.DeepEqual(resp.CORSRules[0].AllowedHeaders, []string{"x-amz-*"}) {
+		t.Fatalf("mismatch %+v", resp.CORSRules[0])
 	}
 }
 
@@ -315,18 +345,18 @@ func TestBucketCORSMiddleware(t *testing.T) {
 	})
 	t.Run("PreflightMiss", func(t *testing.T) {
 		rec := serve(preflight(bucketURL, "https://evil.example", http.MethodPut))
-		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+		assertError(t, rec, s3errs.ErrAccessForbidden)
 		assertNoCORS(t, rec)
 	})
 	t.Run("MissingRequestMethod", func(t *testing.T) {
 		rec := serve(preflight(bucketURL, origin, ""))
-		assertError(t, rec, s3errs.ErrInvalidRequest)
+		assertError(t, rec, s3errs.ErrAccessForbidden)
 		assertNoCORS(t, rec)
 	})
 	t.Run("OptionsWithoutOrigin", func(t *testing.T) {
 		req := preflight(bucketURL+"/object", "", http.MethodGet)
 		rec := serve(req)
-		assertError(t, rec, s3errs.ErrInvalidRequest)
+		assertError(t, rec, s3errs.ErrBadRequestMissingOrigin)
 		assertNoCORS(t, rec)
 	})
 	t.Run("ActualMiss", func(t *testing.T) {
@@ -402,10 +432,18 @@ func TestBucketCORSMiddleware(t *testing.T) {
 			t.Fatal("unexpected response", rec.Code, rec.Header())
 		}
 
-		for _, list := range []string{"bad name", "x-amz-" + strings.Repeat("a", 8<<10)} {
+		for _, blank := range []string{"", " ,, "} {
+			req.Header.Set("Access-Control-Request-Headers", blank)
+			rec = serve(req)
+			if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Headers") != "" {
+				t.Fatal("unexpected response", rec.Code, rec.Header())
+			}
+		}
+
+		for _, list := range []string{"bad name", "x-amz-" + strings.Repeat("a", 8<<10), strings.Repeat("x-amz-date,", 129)} {
 			req.Header.Set("Access-Control-Request-Headers", list)
 			rec = serve(req)
-			assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+			assertError(t, rec, s3errs.ErrAccessForbidden)
 			assertNoCORS(t, rec)
 		}
 	})
@@ -417,7 +455,7 @@ func TestBucketCORSMiddleware(t *testing.T) {
 		}
 
 		rec = serve(preflight(bucketURL, matched+".evil", http.MethodPut))
-		assertError(t, rec, s3errs.Error{Code: "AccessForbidden", HTTPStatus: http.StatusForbidden})
+		assertError(t, rec, s3errs.ErrAccessForbidden)
 		assertNoCORS(t, rec)
 	})
 	t.Run("WildcardOrigin", func(t *testing.T) {

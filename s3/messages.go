@@ -460,6 +460,30 @@ type (
 	}
 )
 
+// Types related to bucket CORS routes
+type (
+	// CORSConfiguration is the S3 bucket CORS configuration document.
+	//
+	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketCors.html
+	CORSConfiguration struct {
+		XMLName xml.Name   `xml:"CORSConfiguration"`
+		Xmlns   string     `xml:"xmlns,attr,omitempty"`
+		Rules   []CORSRule `xml:"CORSRule"`
+	}
+
+	// CORSRule is a single CORS rule.
+	//
+	// https://docs.aws.amazon.com/AmazonS3/latest/API/API_CORSRule.html
+	CORSRule struct {
+		ID             string   `xml:"ID,omitempty"`
+		AllowedOrigins []string `xml:"AllowedOrigin"`
+		AllowedMethods []string `xml:"AllowedMethod"`
+		AllowedHeaders []string `xml:"AllowedHeader"`
+		ExposeHeaders  []string `xml:"ExposeHeader"`
+		MaxAgeSeconds  *int32   `xml:"MaxAgeSeconds,omitempty"`
+	}
+)
+
 // Types related to bucket lifecycle routes
 type (
 	// LifecycleConfiguration is the S3 bucket lifecycle configuration document.
