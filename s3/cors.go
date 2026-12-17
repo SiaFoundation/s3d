@@ -31,7 +31,7 @@ func (c CORSConfiguration) Validate() error {
 	if len(c.Rules) == 0 {
 		return fmt.Errorf("CORS configuration must contain at least one rule: %w", s3errs.ErrMalformedXML)
 	} else if len(c.Rules) > maxCORSRules {
-		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("The number of CORS rules must not exceed %d.", maxCORSRules))
+		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("The number of CORS rules should not exceed allowed limit of %d rules.", maxCORSRules))
 	}
 	for _, rule := range c.Rules {
 		if err := rule.validate(); err != nil {
@@ -47,7 +47,7 @@ func (r CORSRule) validate() error {
 	} else if len(r.AllowedMethods) == 0 {
 		return fmt.Errorf("CORS rule must specify an AllowedMethod: %w", s3errs.ErrMalformedXML)
 	} else if utf8.RuneCountInString(r.ID) > maxCORSRuleID {
-		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("The ID of a CORS rule must not exceed %d characters.", maxCORSRuleID))
+		return s3errs.ErrInvalidRequest.WithDescription(fmt.Sprintf("CORS rule ID exceeds the maximum length of %d characters.", maxCORSRuleID))
 	} else if r.MaxAgeSeconds != nil && *r.MaxAgeSeconds < 0 {
 		return fmt.Errorf("MaxAgeSeconds must not be negative: %w", s3errs.ErrMalformedXML)
 	}
@@ -61,14 +61,14 @@ func (r CORSRule) validate() error {
 		if origin == "" {
 			return fmt.Errorf("AllowedOrigin must not be empty: %w", s3errs.ErrMalformedXML)
 		} else if strings.Count(origin, "*") > 1 {
-			return s3errs.ErrInvalidRequest.WithDescription(`AllowedOrigin "` + origin + `" must not contain more than one wildcard.`)
+			return s3errs.ErrInvalidRequest.WithDescription(`AllowedOrigin "` + origin + `" can not have more than one wildcard.`)
 		}
 	}
 	for _, header := range r.AllowedHeaders {
 		if header == "" {
 			return fmt.Errorf("AllowedHeader must not be empty: %w", s3errs.ErrMalformedXML)
 		} else if strings.Count(header, "*") > 1 {
-			return s3errs.ErrInvalidRequest.WithDescription(`AllowedHeader "` + header + `" must not contain more than one wildcard.`)
+			return s3errs.ErrInvalidRequest.WithDescription(`AllowedHeader "` + header + `" can not have more than one wildcard.`)
 		}
 	}
 	for _, header := range r.ExposeHeaders {

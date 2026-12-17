@@ -184,14 +184,14 @@ func TestBucketCORSValidation(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = valid
 	}
-	assertInvalidRequest(putCORS(tooMany), "The number of CORS rules must not exceed 100.")
+	assertInvalidRequest(putCORS(tooMany), "The number of CORS rules should not exceed allowed limit of 100 rules.")
 
 	// unsupported method
 	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedMethods = []string{"PATCH"} })), "Found unsupported HTTP method in CORS config. Unsupported method is PATCH")
 
 	// more than one wildcard
-	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{"https://*.*.com"} })), `AllowedOrigin "https://*.*.com" must not contain more than one wildcard.`)
-	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{"x-*-*"} })), `AllowedHeader "x-*-*" must not contain more than one wildcard.`)
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{"https://*.*.com"} })), `AllowedOrigin "https://*.*.com" can not have more than one wildcard.`)
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{"x-*-*"} })), `AllowedHeader "x-*-*" can not have more than one wildcard.`)
 
 	// wildcard in an exposed header
 	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ExposeHeaders = []string{"*"} })), `ExposeHeader "*" contains wildcard. We currently do not support wildcard for ExposeHeader.`)
@@ -202,8 +202,8 @@ func TestBucketCORSValidation(t *testing.T) {
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedHeaders = []string{""} })))
 
 	// ID too long
-	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("a", 256)) })), "The ID of a CORS rule must not exceed 255 characters.")
-	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 256)) })), "The ID of a CORS rule must not exceed 255 characters.")
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("a", 256)) })), "CORS rule ID exceeds the maximum length of 255 characters.")
+	assertInvalidRequest(putCORS(rule(func(r *types.CORSRule) { r.ID = aws.String(strings.Repeat("é", 256)) })), "CORS rule ID exceeds the maximum length of 255 characters.")
 
 	// document too large
 	testutil.AssertS3Error(t, s3errs.ErrMalformedXML, putCORS(rule(func(r *types.CORSRule) { r.AllowedOrigins = []string{strings.Repeat("a", 64<<10)} })))
