@@ -454,6 +454,7 @@ func TestParseCORSXML(t *testing.T) {
 		wantErr  error
 	}{
 		{"minimal", `<CORSConfiguration>` + rule + `</CORSConfiguration>`, nil},
+		{"byte order mark", "\ufeff<CORSConfiguration>" + rule + `</CORSConfiguration>`, nil},
 		{"namespaced", `<CORSConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` + rule + `</CORSConfiguration>`, nil},
 		{"padded max age", `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds> 60 </MaxAgeSeconds></CORSRule></CORSConfiguration>`, nil},
 		{"no rules", `<CORSConfiguration/>`, s3errs.ErrMalformedXML},

@@ -80,7 +80,7 @@ func (r CORSRule) validate() error {
 }
 
 func parseCORSXML(body []byte) (CORSConfiguration, error) {
-	d := xml.NewDecoder(bytes.NewReader(body))
+	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(body, []byte("\ufeff"))))
 	start, err := nextXMLElement(d)
 	if err != nil {
 		return CORSConfiguration{}, s3errs.ErrMalformedXML
