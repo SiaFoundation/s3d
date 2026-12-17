@@ -8,6 +8,6 @@ func diskSpace(dir string) (free, capacity uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	err = windows.GetDiskFreeSpaceEx(path, &free, nil, nil)
-	return free, 0, err
+	err = windows.GetDiskFreeSpaceEx(path, &free, &capacity, nil)
+	return free, capacity, err
 }

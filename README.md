@@ -184,25 +184,27 @@ path, pinning releases the file once its last reader closes.
 Before a write starts, s3d compares the bytes already buffered against the
 limit, excluding parts already stored for the same multipart upload. If the
 rest is below the limit, the write can start even if it takes the buffer over
-the limit. A multipart upload running alone can therefore grow past the limit.
-A write waits while the rest of the buffer is at or above the limit, so
-concurrent large uploads can wait for each other. The parts of an abandoned
-upload count until it is aborted or expires and its last reader closes. Use
-`rclone --transfers 1` to avoid the wait with large files.
+the limit. When large multipart uploads compete for space, one can keep
+adding parts. The others wait and return `SlowDown` on timeout until that
+upload completes and s3d uploads it to Sia and pins it. Allow room for the
+limit plus the largest upload. With less space, all uploads can stall until
+one is aborted.
+Abandoned parts count until the upload is aborted or expires and its last
+reader closes. Use `rclone --transfers 1` to avoid the wait with large files.
 
-The buffer filesystem must also report enough free space for the request plus
-64 MiB. A zero `diskUsageLimit` disables only the logical limit. An empty
-`PutObject` or part skips both checks. The free space check is not a
+On a filesystem with known capacity, each write needs free space for the
+request plus 64 MiB. A zero `diskUsageLimit` disables only the logical limit.
+An empty `PutObject` or part skips both checks. The free space check is not a
 reservation. Concurrent writes, filesystem overhead, other processes and
 snapshots can still exhaust the disk. If the declared size plus 64 MiB exceeds
 the reported total capacity, s3d returns `EntityTooLarge` before buffering the
-payload, unless the filesystem reports no capacity. A form upload with no exact
-file size uses its upper bound for the free space check, not for
-`EntityTooLarge`.
+payload. s3d skips the free space check when the filesystem reports zero
+capacity. A form upload with no exact file size uses its upper bound for the
+free space check and waits if that bound plus 64 MiB exceeds capacity.
 
-A blocked write wakes the upload loop to flush completed objects. If still
-blocked after two minutes, it returns `SlowDown`. For longer waits, increase
-`--low-level-retries` in rclone or `AWS_MAX_ATTEMPTS` with
+A blocked write requests a flush if the completed objects can free enough space.
+If still blocked after two minutes, it returns `SlowDown`. For longer waits,
+increase `--low-level-retries` in rclone or `AWS_MAX_ATTEMPTS` with
 `AWS_RETRY_MODE=adaptive` in the AWS CLI. Incomplete uploads
 cannot be flushed. Check `multipartSize` in `GET /stats/uploads` and abort an
 abandoned upload with `aws s3api abort-multipart-upload`. To expire incomplete

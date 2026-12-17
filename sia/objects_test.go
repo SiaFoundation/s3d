@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/SiaFoundation/s3d/internal/testutil"
@@ -29,7 +30,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	stypes "go.sia.tech/core/types"
 	sdk "go.sia.tech/siastorage"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 	"lukechampine.com/frand"
 )
 
@@ -1794,7 +1797,7 @@ func TestDiskUsageLimitOverwriteCleanup(t *testing.T) {
 	}
 }
 
-func newDiskUsageBackend(t *testing.T, opts ...sia.Option) (*sia.Sia, s3.BucketID) {
+func newDiskUsageBackend(t *testing.T, memSDK sia.SDK, opts ...sia.Option) (*sia.Sia, s3.BucketID) {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := sqlite.OpenDatabase(filepath.Join(dir, "s3d.sqlite"), zaptest.NewLogger(t))
@@ -1802,7 +1805,7 @@ func newDiskUsageBackend(t *testing.T, opts ...sia.Option) (*sia.Sia, s3.BucketI
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	backend, err := sia.New(t.Context(), testutil.NewMemorySDK(), store, dir, opts...)
+	backend, err := sia.New(t.Context(), memSDK, store, dir, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1819,7 +1822,7 @@ func newDiskUsageBackend(t *testing.T, opts ...sia.Option) (*sia.Sia, s3.BucketI
 }
 
 func TestDiskUsageDrainNudge(t *testing.T) {
-	backend, bid := newDiskUsageBackend(t, sia.WithDiskUsageLimit(1), sia.WithUploadDeadline(0))
+	backend, bid := newDiskUsageBackend(t, testutil.NewMemorySDK(), sia.WithDiskUsageLimit(1), sia.WithUploadDeadline(0))
 
 	// a copy waiting on its pending source reads it from Sia once flushed
 	if _, err := backend.PutObject(t.Context(), bid, "src", bytes.NewReader([]byte("x")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
@@ -1896,59 +1899,153 @@ func TestDiskUsageDrainNudge(t *testing.T) {
 	}
 }
 
+func TestDiskUsageFlushRetry(t *testing.T) {
+	for _, mode := range []string{"failure", "storage"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				memSDK := testutil.NewMemorySDK()
+				core, logs := observer.New(zap.WarnLevel)
+				backend, bid := newDiskUsageBackend(t, memSDK, sia.WithDiskUsageLimit(1), sia.WithLogger(zap.New(core)))
+				backend.SetDiskUsageTimeout(100 * time.Millisecond)
+				put := func(key string) error {
+					_, err := backend.PutObject(t.Context(), bid, key, bytes.NewReader([]byte("x")), s3.PutObjectOptions{ContentLength: 1})
+					return err
+				}
+				message := "failed to create packed upload"
+				if mode == "failure" {
+					memSDK.SetFailUploads(true)
+				} else {
+					message = "insufficient remaining storage, skipped upload groups"
+					memSDK.SetRemainingStorage(0)
+				}
+				if err := put("pending"); err != nil {
+					t.Fatal(err)
+				}
+				for range 3 {
+					if err := put("blocked"); !errors.Is(err, s3errs.ErrSlowDown) {
+						t.Fatal("unexpected", err)
+					}
+				}
+				if n := logs.FilterMessage(message).Len(); n != 1 {
+					t.Fatal("unexpected flush attempts", n)
+				}
+				memSDK.SetFailUploads(false)
+				memSDK.SetRemainingStorage(1)
+				backend.SetDiskUsageTimeout(2 * time.Second)
+				if err := put("blocked"); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+
+	t.Run("delete", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			memSDK := testutil.NewMemorySDK()
+			backend, bid := newDiskUsageBackend(t, memSDK, sia.WithDiskUsageLimit(3))
+			put := func(key string, size int64) error {
+				_, err := backend.PutObject(t.Context(), bid, key, bytes.NewReader(make([]byte, size)), s3.PutObjectOptions{ContentLength: size})
+				return err
+			}
+			if err := put("first", 2); err != nil {
+				t.Fatal(err)
+			} else if err := put("second", 1); err != nil {
+				t.Fatal(err)
+			}
+
+			deleted := make(chan error, 1)
+			memSDK.SetAddHook(sync.OnceFunc(func() {
+				_, err := backend.DeleteObject(t.Context(), bid, s3.ObjectID{Key: "second"}, s3.DeleteObjectOptions{})
+				deleted <- err
+			}))
+			if err := put("third", 3); err != nil {
+				t.Fatal(err)
+			} else if err := <-deleted; err != nil {
+				t.Fatal(err)
+			}
+
+			synctest.Wait()
+			start := time.Now()
+			if err := put("fourth", 1); err != nil {
+				t.Fatal(err)
+			} else if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatal("unexpected flush delay", elapsed)
+			} else if stats, err := backend.UploadStats(t.Context()); err != nil {
+				t.Fatal(err)
+			} else if stats.FailedUploads != 0 {
+				t.Fatal("unexpected failed uploads", stats.FailedUploads)
+			}
+		})
+	})
+}
+
 func TestDiskUsageOwnBytes(t *testing.T) {
-	const limit = s3.MinUploadPartSize + 1
-	backend, bid := newDiskUsageBackend(t, sia.WithDiskUsageLimit(uint64(limit)), sia.WithUploadDisabled())
-	create := func() s3.UploadID {
-		t.Helper()
-		u, err := backend.CreateMultipartUpload(t.Context(), bid, "key", s3.CreateMultipartUploadOptions{})
+	synctest.Test(t, func(t *testing.T) {
+		const limit = s3.MinUploadPartSize + 2
+		backend, bid := newDiskUsageBackend(t, testutil.NewMemorySDK(), sia.WithDiskUsageLimit(uint64(limit)))
+		create := func() s3.UploadID {
+			t.Helper()
+			u, err := backend.CreateMultipartUpload(t.Context(), bid, "key", s3.CreateMultipartUploadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return u.UploadID
+		}
+		data := make([]byte, limit)
+		part := func(id s3.UploadID, number int, size int64) (*s3.UploadPartResult, error) {
+			return backend.UploadPart(t.Context(), bid, "key", id, bytes.NewReader(data[:size]), s3.UploadPartOptions{PartNumber: number, ContentLength: size})
+		}
+
+		if _, err := backend.PutObject(t.Context(), bid, "pending", bytes.NewReader(data[:1]), s3.PutObjectOptions{ContentLength: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := backend.CopyObject(t.Context(), bid, "pending", s3.NoVersion(), bid, "alias", s3.CopyObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		a := create()
+		b := create()
+		first, err := part(a, 1, limit-2)
+		if err != nil {
+			t.Fatal(err)
+		} else if _, err := part(b, 1, limit); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := part(a, 2, limit)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatal("expected second part to wait", err)
+		default:
+		}
+		if stats, err := backend.UploadStats(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if stats.PendingObjects != 2 || stats.UploadedObjects != 0 {
+			t.Fatal("unexpected flush while another upload held the limit", stats)
+		}
+		if err := backend.AbortMultipartUpload(t.Context(), bid, "key", b); err != nil {
+			t.Fatal(err)
+		} else if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		last, err := part(a, 3, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return u.UploadID
-	}
-	data := make([]byte, limit)
-	part := func(id s3.UploadID, number int, size int64) (*s3.UploadPartResult, error) {
-		return backend.UploadPart(t.Context(), bid, "key", id, bytes.NewReader(data[:size]), s3.UploadPartOptions{PartNumber: number, ContentLength: size})
-	}
-
-	a := create()
-	b := create()
-	first, err := part(a, 1, limit-1)
-	if err != nil {
-		t.Fatal(err)
-	} else if _, err := part(b, 1, limit); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := part(a, 2, limit)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		t.Fatal("expected second part to wait", err)
-	case <-backend.UploadWake():
-	}
-	if err := backend.AbortMultipartUpload(t.Context(), bid, "key", b); err != nil {
-		t.Fatal(err)
-	} else if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-
-	last, err := part(a, 3, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second := md5.Sum(data)
-	parts := []s3.CompleteMultipartPart{
-		{PartNumber: 1, ETag: s3.FormatETag(first.ContentMD5[:], 0)},
-		{PartNumber: 2, ETag: s3.FormatETag(second[:], 0)},
-		{PartNumber: 3, ETag: s3.FormatETag(last.ContentMD5[:], 0)},
-	}
-	if _, err := backend.CompleteMultipartUpload(t.Context(), bid, "key", a, parts, s3.CompleteMultipartUploadOptions{}); err != nil {
-		t.Fatal(err)
-	}
+		second := md5.Sum(data)
+		parts := []s3.CompleteMultipartPart{
+			{PartNumber: 1, ETag: s3.FormatETag(first.ContentMD5[:], 0)},
+			{PartNumber: 2, ETag: s3.FormatETag(second[:], 0)},
+			{PartNumber: 3, ETag: s3.FormatETag(last.ContentMD5[:], 0)},
+		}
+		if _, err := backend.CompleteMultipartUpload(t.Context(), bid, "key", a, parts, s3.CompleteMultipartUploadOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestDiskUsageFreeSpace(t *testing.T) {
@@ -1970,8 +2067,8 @@ func TestDiskUsageFreeSpace(t *testing.T) {
 	}
 	select {
 	case <-backend.UploadWake():
+		t.Fatal("requested a flush with an empty buffer")
 	default:
-		t.Fatal("missing upload wake")
 	}
 	if err := put(2, 0); !errors.Is(err, s3errs.ErrEntityTooLarge) {
 		t.Fatal("unexpected", err)
@@ -1981,10 +2078,15 @@ func TestDiskUsageFreeSpace(t *testing.T) {
 		t.Fatal("read rejected body")
 	}
 
-	backend.SetDiskSpace(0, 0)
+	backend.SetDiskSpace(0, margin+2)
 	if err := put(2, 0); !errors.Is(err, s3errs.ErrSlowDown) {
 		t.Fatal("unexpected", err)
 	} else if _, err := backend.PutObject(t.Context(), bid, "empty", bytes.NewReader(nil), s3.PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	backend.SetDiskSpace(0, 0)
+	if _, err := backend.PutObject(t.Context(), bid, "replacement", bytes.NewReader([]byte("y")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1998,12 +2100,8 @@ func TestDiskUsageFreeSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-backend.UploadWake():
-	default:
-	}
 	backend.SetDiskUsageTimeout(time.Minute)
-	backend.SetDiskSpace(0, 0)
+	backend.SetDiskSpace(margin, margin+1)
 	done := make(chan error, 1)
 	go func() {
 		_, err := backend.UploadPartCopy(t.Context(), bid, "key", s3.NoVersion(), bid, "copy", dst.UploadID, s3.UploadPartCopyOptions{PartNumber: 1})
@@ -2013,13 +2111,54 @@ func TestDiskUsageFreeSpace(t *testing.T) {
 	case err := <-done:
 		t.Fatal("expected copy to wait", err)
 	case <-backend.UploadWake():
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing upload wake")
+	}
+	if _, err := backend.CopyObject(t.Context(), bid, "replacement", s3.NoVersion(), bid, "key", s3.CopyObjectOptions{}); err != nil {
+		t.Fatal(err)
 	}
 	backend.SetDiskSpace(margin+1, margin+1)
-	if _, err := backend.PutObject(t.Context(), bid, "key", bytes.NewReader([]byte("y")), s3.PutObjectOptions{ContentLength: 1}); err != nil {
-		t.Fatal(err)
-	} else if err := <-done; !errors.Is(err, fs.ErrNotExist) {
+	if err := <-done; !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("unexpected", err)
 	}
+
+	synctest.Test(t, func(t *testing.T) {
+		memSDK := testutil.NewMemorySDK()
+		live, bid := newDiskUsageBackend(t, memSDK)
+		data := make([]byte, 12)
+		u, err := live.CreateMultipartUpload(t.Context(), bid, "parts", s3.CreateMultipartUploadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		} else if _, err := live.UploadPart(t.Context(), bid, "parts", u.UploadID, bytes.NewReader(data), s3.UploadPartOptions{PartNumber: 1, ContentLength: 12}); err != nil {
+			t.Fatal(err)
+		} else if _, err := live.PutObject(t.Context(), bid, "small", bytes.NewReader(data[:1]), s3.PutObjectOptions{ContentLength: 1}); err != nil {
+			t.Fatal(err)
+		} else if _, err := live.CopyObject(t.Context(), bid, "small", s3.NoVersion(), bid, "alias", s3.CopyObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		live.SetDiskSpace(margin+10, math.MaxUint64)
+		done := make(chan error, 1)
+		go func() {
+			_, err := live.PutObject(t.Context(), bid, "blocked", bytes.NewReader(data), s3.PutObjectOptions{ContentLength: 12})
+			done <- err
+		}()
+		synctest.Wait()
+		if stats, err := live.UploadStats(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if stats.PendingObjects != 2 || stats.UploadedObjects != 0 {
+			t.Fatal("flushed without enough pending bytes", stats)
+		}
+
+		memSDK.SetPinHook(func(*sdk.Object) { live.SetDiskSpace(margin+12, math.MaxUint64) })
+		live.SetDiskSpace(margin+11, math.MaxUint64)
+		start := time.Now()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		} else if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatal("unexpected flush delay", elapsed)
+		}
+	})
 }
 
 func TestTransferStats(t *testing.T) {

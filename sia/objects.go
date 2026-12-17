@@ -26,58 +26,155 @@ import (
 
 var errUploadVanished = errors.New("pending upload file vanished")
 
+func (s *Sia) nextDiskSpacePoll() *diskSpacePoll {
+	s.diskUsageMu.Lock()
+	defer s.diskUsageMu.Unlock()
+	if s.spacePoll == nil {
+		poll := &diskSpacePoll{ready: make(chan struct{})}
+		s.spacePoll = poll
+		time.AfterFunc(diskSpacePollInterval, func() {
+			s.diskUsageMu.Lock()
+			read := s.diskSpace
+			s.diskUsageMu.Unlock()
+			poll.free, poll.capacity, poll.err = read(s.uploadDir())
+			s.diskUsageMu.Lock()
+			defer s.diskUsageMu.Unlock()
+			s.spacePoll = nil
+			close(poll.ready)
+		})
+	}
+	return s.spacePoll
+}
+
 func (s *Sia) addDiskUsage(ctx context.Context, size int64, declared bool, ownUsage func() (uint64, error)) error {
 	if size <= 0 {
 		return nil
 	}
 	required := uint64(size) + diskFreeMargin
-	timeout := time.NewTimer(s.diskUsageTimeout)
-	defer timeout.Stop()
+	wait, cancel := context.WithTimeout(ctx, s.diskUsageTimeout)
+	var waiting bool
+	defer func() {
+		cancel()
+		if waiting {
+			s.setDiskShortfall(wait, 0, false)
+		}
+	}()
+
+	var poll *diskSpacePoll
+	var pollWake chan struct{}
+	var final bool
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.diskUsageMu.Lock()
 		wake := s.diskUsageWake
+		read := s.diskSpace
 		s.diskUsageMu.Unlock()
 
-		free, capacity, err := s.diskSpace(s.uploadDir())
+		var free uint64
+		var capacity uint64
+		var err error
+		if poll != nil && pollWake == wake && !final {
+			free, capacity, err = poll.free, poll.capacity, poll.err
+		} else {
+			poll = nil
+			free, capacity, err = read(s.uploadDir())
+		}
 		if err != nil {
 			return fmt.Errorf("%w: failed to read disk space: %w", s3errs.ErrSlowDown, err)
 		} else if declared && capacity != 0 && required > capacity {
 			return s3errs.ErrEntityTooLarge
-		} else if free >= required {
-			s.diskUsageMu.Lock()
-			var own uint64
-			if ownUsage != nil && s.diskUsageLimit != 0 && s.diskUsage >= s.diskUsageLimit {
-				s.diskUsageMu.Unlock()
-				own, err = ownUsage()
-				if err != nil {
-					return err
-				}
-				s.diskUsageMu.Lock()
-				if wake != s.diskUsageWake {
-					own = 0
-				}
-			}
-			if s.diskUsageLimit == 0 || s.diskUsage-min(s.diskUsage, own) < s.diskUsageLimit {
-				s.diskUsage += uint64(size)
-				s.diskUsageMu.Unlock()
-				return nil
-			}
-			s.diskUsageMu.Unlock()
 		}
 
-		select {
-		case s.uploadWake <- struct{}{}:
-		default:
+		var missing uint64
+		if capacity != 0 && free < required {
+			missing = required - free
 		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timeout.C:
+		reserved, shortfall, err := s.tryReserveDiskUsage(wake, uint64(size), missing, ownUsage)
+		if err != nil || reserved {
+			return err
+		} else if err := ctx.Err(); err != nil {
+			return err
+		} else if final {
 			return s3errs.ErrSlowDown
+		} else if wait.Err() != nil {
+			final = true
+			continue
+		}
+
+		if shortfall != 0 {
+			waiting = true
+			if capacity != 0 && required > capacity {
+				shortfall = 0
+			}
+			s.setDiskShortfall(wait, shortfall, poll == nil)
+		}
+
+		var ready <-chan struct{}
+		if missing > 0 {
+			poll = s.nextDiskSpacePoll()
+			pollWake = wake
+			ready = poll.ready
+		}
+		select {
+		case <-wait.Done():
+			final = true
 		case <-wake:
+			poll = nil
+		case <-ready:
 		}
 	}
+}
+
+func (s *Sia) setDiskShortfall(wait context.Context, shortfall uint64, wake bool) {
+	s.diskUsageMu.Lock()
+	defer s.diskUsageMu.Unlock()
+	if shortfall == 0 {
+		delete(s.diskShortfalls, wait)
+		return
+	}
+	if s.diskShortfalls == nil {
+		s.diskShortfalls = make(map[context.Context]uint64)
+	}
+	previous := s.diskShortfalls[wait]
+	s.diskShortfalls[wait] = shortfall
+	if shortfall <= s.diskUsage && (wake || shortfall != previous) {
+		s.wakeUploadLoop()
+	}
+}
+
+func (s *Sia) tryReserveDiskUsage(wake chan struct{}, size, shortfall uint64, ownUsage func() (uint64, error)) (bool, uint64, error) {
+	limitShortfall := func() uint64 {
+		if s.diskUsageLimit == 0 || s.diskUsage < s.diskUsageLimit {
+			return 0
+		}
+		return s.diskUsage - s.diskUsageLimit + 1
+	}
+
+	s.diskUsageMu.Lock()
+	over := limitShortfall()
+	if ownUsage != nil && over > shortfall {
+		s.diskUsageMu.Unlock()
+		own, err := ownUsage()
+		if err != nil {
+			return false, 0, err
+		}
+		s.diskUsageMu.Lock()
+		if wake != s.diskUsageWake {
+			s.diskUsageMu.Unlock()
+			return false, 0, nil
+		}
+		over = limitShortfall()
+		over -= min(over, own)
+	}
+	defer s.diskUsageMu.Unlock()
+	shortfall = max(shortfall, over)
+	if shortfall != 0 {
+		return false, shortfall, nil
+	}
+	s.diskUsage += size
+	return true, 0, nil
 }
 
 // releaseDiskUsage releases size bytes previously recorded by addDiskUsage.
@@ -108,6 +205,13 @@ func (s *Sia) bufferUsage() (used, limit int64) {
 }
 
 type (
+	diskSpacePoll struct {
+		ready    chan struct{}
+		free     uint64
+		capacity uint64
+		err      error
+	}
+
 	lockedUpload struct {
 		deleted  bool
 		refCount int

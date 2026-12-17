@@ -29,6 +29,8 @@ func (s *Sia) SetDiskUsageTimeout(d time.Duration) { //nolint:revive
 
 // SetDiskSpace sets the available space and capacity reported during admission.
 func (s *Sia) SetDiskSpace(free, capacity uint64) {
+	s.diskUsageMu.Lock()
+	defer s.diskUsageMu.Unlock()
 	s.diskSpace = func(string) (uint64, uint64, error) { return free, capacity, nil }
 }
 

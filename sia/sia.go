@@ -63,6 +63,7 @@ const (
 	// defaultDiskUsageTimeout is the maximum time a request waits for disk
 	// space to become available before failing with ErrSlowDown.
 	defaultDiskUsageTimeout = 2 * time.Minute
+	diskSpacePollInterval   = time.Second
 	diskFreeMargin          = 64 << 20 // 64 MiB
 
 	// UploadsDirectory is the directory name used for storing pending uploads.
@@ -162,9 +163,11 @@ type Sia struct {
 	diskUsageTimeout time.Duration
 	diskSpace        func(string) (free, capacity uint64, err error)
 
-	diskUsageMu   sync.Mutex
-	diskUsageWake chan struct{}
-	diskUsage     uint64
+	diskUsageMu    sync.Mutex
+	diskUsageWake  chan struct{}
+	diskUsage      uint64
+	spacePoll      *diskSpacePoll
+	diskShortfalls map[context.Context]uint64
 
 	uploadMu          sync.Mutex
 	uploadWake        chan struct{}

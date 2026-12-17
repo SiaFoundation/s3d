@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/SiaFoundation/s3d/s3"
+	"github.com/SiaFoundation/s3d/s3/s3errs"
 	"github.com/SiaFoundation/s3d/sia/objects"
 	sdk "go.sia.tech/siastorage"
 	"go.uber.org/zap"
 )
 
 const (
+	uploadInterval = time.Minute
+
 	// DefaultUploadWastePct is the maximum percentage of wasted space that is
 	// tolerated before an object is uploaded. Objects whose upload would waste
 	// more than this percentage are written to disk and batched together with
@@ -134,10 +137,32 @@ func (s *Sia) newUploadGroup(initial objects.ObjectForUpload) uploadGroup {
 	}
 }
 
-// prepareUploads groups pending objects into upload groups. Unless flush is
-// set, groups whose wasted space exceeds the configured threshold are held
-// back until one of their objects passes the upload deadline relative to now.
-// When flush is set every pending object is uploaded regardless of padding.
+func (s *Sia) needsDiskFlush(candidates []objects.ObjectForUpload) bool {
+	s.diskUsageMu.Lock()
+	var shortfall uint64
+	for waiter, size := range s.diskShortfalls {
+		if waiter.Err() == nil && (shortfall == 0 || size < shortfall) {
+			shortfall = size
+		}
+	}
+	s.diskUsageMu.Unlock()
+	if shortfall == 0 {
+		return false
+	}
+
+	seen := make(map[string]bool)
+	for _, obj := range candidates {
+		if seen[obj.Filename] {
+			continue
+		} else if uint64(obj.Length) >= shortfall {
+			return true
+		}
+		seen[obj.Filename] = true
+		shortfall -= uint64(obj.Length)
+	}
+	return false
+}
+
 func (s *Sia) prepareUploads(now time.Time, flush bool) ([]uploadGroup, error) {
 	candidates, err := s.store.ObjectsForUpload()
 	if err != nil {
@@ -174,7 +199,7 @@ func (s *Sia) prepareUploads(now time.Time, flush bool) ([]uploadGroup, error) {
 	// modified at or before the cutoff, unless flushing in which case every
 	// pending object is uploaded regardless of padding
 	filtered := groups
-	if !flush {
+	if !flush && !s.needsDiskFlush(candidates) {
 		cutoff := now.Add(-s.uploadDeadline)
 		expired := func(obj objects.ObjectForUpload) bool {
 			return !obj.LastModified.After(cutoff)
@@ -198,24 +223,40 @@ func (s *Sia) prepareUploads(now time.Time, flush bool) ([]uploadGroup, error) {
 	return filtered, nil
 }
 
+func (s *Sia) wakeUploadLoop() {
+	select {
+	case s.uploadWake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Sia) uploadLoop(ctx context.Context) {
 	if s.uploadDisabled {
 		return
 	}
 
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(uploadInterval)
 	defer t.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.uploadWake:
-			_ = s.uploadObjects(ctx, true)
 		case <-t.C:
-			// errors are logged per group inside uploadObjects; the
-			// background loop retries on the next tick
-			_ = s.uploadObjects(ctx, false)
+		case <-s.uploadWake:
+		}
+
+		if skipped, err := s.uploadObjects(ctx, false); skipped || err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(diskSpacePollInterval):
+			}
+			s.diskUsageMu.Lock()
+			if len(s.diskShortfalls) != 0 {
+				s.wakeUploadLoop()
+			}
+			s.diskUsageMu.Unlock()
 		}
 	}
 }
@@ -225,7 +266,7 @@ func (s *Sia) uploadLoop(ctx context.Context) {
 // packed slabs, and pins the uploaded objects so their local backup files are
 // removed. It blocks until the uploads and pins complete.
 func (s *Sia) FlushObjects(ctx context.Context) error {
-	if err := s.uploadObjects(ctx, true); err != nil {
+	if _, err := s.uploadObjects(ctx, true); err != nil {
 		return fmt.Errorf("failed to upload objects: %w", err)
 	} else if err := ctx.Err(); err != nil {
 		return err
@@ -235,7 +276,7 @@ func (s *Sia) FlushObjects(ctx context.Context) error {
 	return nil
 }
 
-func (s *Sia) uploadObjects(ctx context.Context, flush bool) error { //nolint:revive
+func (s *Sia) uploadObjects(ctx context.Context, flush bool) (skipped bool, _ error) { //nolint:revive
 	// serialize upload cycles so a manual flush and the background loop don't
 	// pick up the same objects and waste work uploading them twice
 	s.uploadMu.Lock()
@@ -244,10 +285,10 @@ func (s *Sia) uploadObjects(ctx context.Context, flush bool) error { //nolint:re
 	// fetch and prepare objects for upload
 	groups, err := s.prepareUploads(time.Now(), flush)
 	if err != nil {
-		return err
+		return false, err
 	} else if len(groups) == 0 {
 		s.logger.Debug("not enough objects for upload")
-		return nil
+		return false, nil
 	}
 	s.logger.Debug("found enough objects for upload",
 		zap.Int("groups", len(groups)))
@@ -255,7 +296,7 @@ func (s *Sia) uploadObjects(ctx context.Context, flush bool) error { //nolint:re
 	// fetch the remaining storage
 	remaining := uint64(math.MaxUint64)
 	if account, err := s.sdk.Account(ctx); isCancelled(ctx, err) {
-		return ctx.Err()
+		return false, ctx.Err()
 	} else if err != nil {
 		s.logger.Warn("failed to fetch account info, proceeding without remaining storage check", zap.Error(err))
 	} else {
@@ -318,7 +359,7 @@ dispatch:
 	wg.Wait()
 
 	// interrupted groups leave the cancellation to be reported once here
-	return errors.Join(append(errs, ctx.Err())...)
+	return skippedGroups > 0, errors.Join(append(errs, ctx.Err())...)
 }
 
 // UploadStats returns statistics about the background upload pipeline.
@@ -356,6 +397,14 @@ func (s *Sia) openPendingObject(obj objects.ObjectForUpload) (io.ReadCloser, err
 	return s.openUpload(&obj.Filename, true, parts, nil)
 }
 
+func (s *Sia) uploadNoLongerPending(obj objects.ObjectForUpload) bool {
+	current, err := s.store.GetObject(obj.BucketID, obj.Name, s3.SpecificVersion(obj.VersionID), nil)
+	if err != nil {
+		return errors.Is(err, s3errs.ErrNoSuchBucket) || errors.Is(err, s3errs.ErrNoSuchVersion)
+	}
+	return current.SiaObject != nil || current.FileName == nil || *current.FileName != obj.Filename
+}
+
 // uploadObjectGroup uploads a group of objects and queues them for pinning.
 // A cancelled upload is not an error, uploadObjects reports the cancellation.
 func (s *Sia) uploadObjectGroup(ctx context.Context, group uploadGroup) error {
@@ -381,6 +430,9 @@ func (s *Sia) uploadObjectGroup(ctx context.Context, group uploadGroup) error {
 		}
 		rc, err := s.openPendingObject(obj)
 		if err != nil {
+			if s.uploadNoLongerPending(obj) {
+				continue
+			}
 			s.failedUploads.Add(1)
 			s.logger.Error("failed to open upload",
 				zap.String("bucket", obj.Bucket),
@@ -417,6 +469,10 @@ func (s *Sia) uploadObjectGroup(ctx context.Context, group uploadGroup) error {
 		}
 		rc.Close()
 		objIdx = append(objIdx, i)
+	}
+
+	if len(objIdx) == 0 {
+		return errors.Join(errs...)
 	}
 
 	// finalize upload
