@@ -238,6 +238,7 @@ func (s *Sia) uploadLoop(ctx context.Context) {
 	t := time.NewTicker(uploadInterval)
 	defer t.Stop()
 
+	retry := diskSpacePollInterval
 	for {
 		select {
 		case <-ctx.Done():
@@ -250,13 +251,16 @@ func (s *Sia) uploadLoop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(diskSpacePollInterval):
+			case <-time.After(retry):
 			}
+			retry = min(2*retry, uploadInterval)
 			s.diskUsageMu.Lock()
 			if len(s.diskShortfalls) != 0 {
 				s.wakeUploadLoop()
 			}
 			s.diskUsageMu.Unlock()
+		} else {
+			retry = diskSpacePollInterval
 		}
 	}
 }
