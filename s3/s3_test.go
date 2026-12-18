@@ -111,29 +111,57 @@ func TestSnapshotListPrometheusMetric(t *testing.T) {
 }
 
 func TestUploadStats(t *testing.T) {
-	baseURL, httpClient := newAdminServer(t)
+	backend, _ := testutil.NewBackend(t)
+	server := httptest.NewServer(s3.NewAdmin(backend))
+	t.Cleanup(server.Close)
+	client := testutil.NewTester(t, testutil.WithBackend(backend))
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/stats/uploads", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	readStats := func() s3.UploadStats {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/stats/uploads", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	} else if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
-		t.Fatalf("expected JSON Content-Type, got %q", ct)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		} else if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+			t.Fatalf("expected JSON Content-Type, got %q", ct)
+		}
+		var stats s3.UploadStats
+		if err := json.UnmarshalRead(resp.Body, &stats); err != nil {
+			t.Fatal(err)
+		}
+		return stats
 	}
 
-	var stats s3.UploadStats
-	if err := json.UnmarshalRead(resp.Body, &stats); err != nil {
-		t.Fatal(err)
-	} else if !reflect.DeepEqual(stats, s3.UploadStats{}) {
+	if stats := readStats(); !reflect.DeepEqual(stats, s3.UploadStats{}) {
 		t.Fatal("expected zero-value stats on an empty backend", stats)
+	}
+	if err := client.CreateBucket(t.Context(), "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := client.CreateMultipartUpload(t.Context(), "bucket", "key", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, part := range []string{"abc", "de"} {
+		if _, err := client.UploadPart(t.Context(), "bucket", "key", *u.UploadId, int32(i+1), []byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stats := readStats(); stats.MultipartSize != 5 {
+		t.Fatal("unexpected", stats)
+	}
+	if err := client.AbortMultipartUpload(t.Context(), "bucket", "key", *u.UploadId); err != nil {
+		t.Fatal(err)
+	} else if stats := readStats(); stats.MultipartSize != 0 {
+		t.Fatal("unexpected", stats)
 	}
 }
 

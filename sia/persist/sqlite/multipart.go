@@ -373,27 +373,22 @@ func resolveUpload(tx *txn, upload *objects.MultipartUpload, bid int64, name str
 	return objectID, err
 }
 
-// HasMultipartUpload checks if a multipart upload exists and reports whether
-// any parts have been uploaded for it.
-func (s *Store) HasMultipartUpload(bucket s3.BucketID, name string, uploadID s3.UploadID) (hasParts bool, err error) {
+// MultipartUploadSize returns the logical size of the parts stored for an incomplete upload.
+func (s *Store) MultipartUploadSize(bucket s3.BucketID, name string, uploadID s3.UploadID) (size uint64, err error) {
 	err = s.readTransaction(func(tx *txn) error {
 		bid, err := existingBucketID(tx, bucket)
 		if err != nil {
 			return err
 		}
 
-		var exists bool
 		err = tx.QueryRow(`
-			SELECT EXISTS(SELECT 1 FROM multipart_uploads WHERE upload_id = $1 AND bucket_id = $2 AND name = $3),
-			       EXISTS(SELECT 1 FROM multipart_parts WHERE upload_id = $1)
-		`, sqlUploadID(uploadID), bid, name).Scan(&exists, &hasParts)
-		if err != nil {
-			return err
-		}
-		if !exists {
+			SELECT (SELECT COALESCE(SUM(content_length), 0) FROM multipart_parts WHERE upload_id = $1)
+			FROM multipart_uploads WHERE upload_id = $1 AND bucket_id = $2 AND name = $3
+		`, sqlUploadID(uploadID), bid, name).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
 			return s3errs.ErrNoSuchUpload
 		}
-		return nil
+		return err
 	})
 	return
 }

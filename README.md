@@ -168,11 +168,60 @@ parts and assembled server-side on completion.
 | Maximum part size | 5 GiB |
 | Maximum parts per upload | 10,000 |
 
-Each part is uploaded individually to the Sia network. On completion, the parts
-are assembled into the final object. `UploadPartCopy` is supported for
+Parts are buffered on disk. Once the upload completes, the assembled object
+is queued for upload to Sia. `UploadPartCopy` is supported for
 assembling objects from existing data without re-uploading. `GetPart` reads one
 part by its upload ID and number, during the upload and after completion, for
 uploads initiated on this version or later.
+
+### Disk buffer
+
+`sia.diskUsageLimit` counts logical bytes, not allocated disk space. It covers
+active write reservations, stored multipart parts and objects waiting for upload
+or pinning. Objects that share a buffer file count once. On the normal upload
+path, pinning releases the file once its last reader closes.
+
+Before a write starts, s3d compares the bytes already buffered against the
+limit, excluding parts already stored for the same multipart upload. If the
+rest is below the limit, the write can start even if it takes the buffer over
+the limit. When large multipart uploads compete for space, one can keep
+adding parts. The others wait and return `SlowDown` on timeout until that
+upload completes and s3d uploads it to Sia and pins it. Allow room for the
+limit plus the largest upload. With less space, all uploads can stall until
+one is aborted.
+Abandoned parts count until the upload is aborted or expires and its last
+reader closes. Use `rclone --transfers 1` to avoid the wait with large files.
+
+On a filesystem with known capacity, each write needs free space for the
+request plus 64 MiB. A zero `diskUsageLimit` disables only the logical limit.
+An empty `PutObject` or part skips both checks. The free space check is not a
+reservation. Concurrent writes, filesystem overhead, other processes and
+snapshots can still exhaust the disk. If the declared size plus 64 MiB exceeds
+the reported total capacity, s3d returns `EntityTooLarge` before buffering the
+payload. s3d skips the free space check when the filesystem reports zero
+capacity. A form upload with no exact file size uses its upper bound for the
+free space check and waits if that bound plus 64 MiB exceeds capacity.
+
+A blocked write requests a flush if the completed objects can free enough space.
+If still blocked after two minutes, it returns `SlowDown`. For longer waits,
+increase `--low-level-retries` in rclone or `AWS_MAX_ATTEMPTS` with
+`AWS_RETRY_MODE=adaptive` in the AWS CLI. Incomplete uploads
+cannot be flushed. Check `multipartSize` in `GET /stats/uploads` and abort an
+abandoned upload with `aws s3api abort-multipart-upload`. To expire incomplete
+uploads after seven days, include this rule in the bucket lifecycle configuration.
+The command below replaces the bucket's existing rules.
+
+```sh
+aws --endpoint-url http://127.0.0.1:8000 s3api put-bucket-lifecycle-configuration \
+  --bucket "$BUCKET" --lifecycle-configuration '{
+    "Rules": [{
+      "ID": "abort-incomplete-uploads",
+      "Status": "Enabled",
+      "Filter": {"Prefix": ""},
+      "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+    }]
+  }'
+```
 
 ## Admin API
 
@@ -669,7 +718,7 @@ log:
     format: json # log format (human, json)
     path: /var/log/s3d/s3d.log # log file path (defaults to <directory>/s3d.log)
 sia:
-  diskUsageLimit: 10737418240 # max bytes buffered on disk pending upload (0 disables the limit, default 10 GiB)
+  diskUsageLimit: 10737418240 # logical byte threshold for new writes (0 disables the threshold, default 10 GiB, see Disk buffer)
   uploadThreads: 1 # object groups uploaded to Sia concurrently by the background upload loop (default 4)
   uploadDeadline: 24h # upload a group regardless of waste once an object was last modified this long ago (0s disables the deadline, default 24h)
   dataShards: 10 # shards each slab is split into (default 10)

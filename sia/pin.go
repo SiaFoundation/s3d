@@ -182,7 +182,9 @@ func (s *Sia) pinObject(ctx context.Context, now time.Time, uo objects.UnpinnedO
 		s.logger.Warn("upload expired before pinning; scheduling for re-upload",
 			zap.Stringer("siaObjectID", &id),
 			zap.Time("pinBefore", uo.PinBefore))
-		if err := s.store.ScheduleObjectForReupload(id); err != nil && !errors.Is(err, objects.ErrObjectNotFound) {
+		if err := s.store.ScheduleObjectForReupload(id); err == nil {
+			s.releaseDiskUsage(0)
+		} else if !errors.Is(err, objects.ErrObjectNotFound) {
 			return fmt.Errorf("failed to schedule expired object for re-upload (siaObjectID=%v): %w", id, err)
 		}
 		return nil

@@ -363,14 +363,18 @@ components:
           type: integer
           format: int64
           description: In-progress multipart uploads.
+        multipartSize:
+          type: integer
+          format: int64
+          description: Logical bytes in stored parts of incomplete multipart uploads.
         bufferUsed:
           type: integer
           format: int64
-          description: Bytes held on disk in the uploads directory, covering objects awaiting upload, objects uploaded but not yet pinned, and the parts of multipart uploads still in progress. Objects sharing a file are counted once.
+          description: Logical bytes reserved for active writes or buffered locally, including incomplete multipart uploads. Objects sharing a file are counted once.
         bufferLimit:
           type: integer
           format: int64
-          description: Configured disk buffer limit in bytes. Zero means unlimited.
+          description: Logical byte threshold for new writes, excluding parts already stored for the same upload. Zero disables this threshold but not the free space check.
         transfer:
           $ref: "#/components/schemas/TransferStats"
     TransferStats:

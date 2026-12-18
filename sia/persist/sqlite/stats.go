@@ -66,11 +66,13 @@ func removeUploadedObject(tx *txn, size int64) error {
 	return incrementStat(tx, statUploadedSize, -size)
 }
 
-// UploadStats returns statistics about the background upload pipeline, read
-// from the incrementally maintained stats table.
+// UploadStats returns statistics about the background upload pipeline.
 func (s *Store) UploadStats() (stats s3.UploadStats, err error) {
-	err = s.transaction(func(tx *txn) error {
+	err = s.readTransaction(func(tx *txn) error {
 		stats = s3.UploadStats{} // reset per transaction attempt
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(content_length), 0) FROM multipart_parts`).Scan(&stats.MultipartSize); err != nil {
+			return err
+		}
 		rows, err := tx.Query(`SELECT stat, stat_value FROM stats`)
 		if err != nil {
 			return err

@@ -27,6 +27,16 @@ func (s *Sia) SetDiskUsageTimeout(d time.Duration) { //nolint:revive
 	s.diskUsageTimeout = d
 }
 
+// SetDiskSpace sets the available space and capacity reported during admission.
+func (s *Sia) SetDiskSpace(free, capacity uint64) {
+	s.diskUsageMu.Lock()
+	defer s.diskUsageMu.Unlock()
+	s.diskSpace = func(string) (uint64, uint64, error) { return free, capacity, nil }
+}
+
+// UploadWake returns the pending signal for the background upload loop.
+func (s *Sia) UploadWake() <-chan struct{} { return s.uploadWake }
+
 // ApplyLifecycleRules exports applyLifecycleRules for testing.
 func (s *Sia) ApplyLifecycleRules(ctx context.Context, now time.Time) { //nolint:revive
 	s.applyLifecycleRules(ctx, now)

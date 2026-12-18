@@ -2,17 +2,129 @@ package sia
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/SiaFoundation/s3d/s3/s3errs"
 	"github.com/SiaFoundation/s3d/sia/objects"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 	"lukechampine.com/frand"
 )
+
+func TestDiskSpacePoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var free atomic.Uint64
+		var reads atomic.Int64
+		s := &Sia{
+			diskUsageWake:    make(chan struct{}),
+			diskUsageTimeout: time.Minute,
+			uploadWake:       make(chan struct{}, 1),
+			diskSpace: func(string) (uint64, uint64, error) {
+				reads.Add(1)
+				return free.Load(), diskFreeMargin + 1, nil
+			},
+		}
+		done := make(chan error, 2)
+		for range 2 {
+			go func() { done <- s.addDiskUsage(t.Context(), 1, true, nil) }()
+		}
+		synctest.Wait()
+		free.Store(diskFreeMargin + 1)
+		start := time.Now()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Since(start) >= s.diskUsageTimeout || reads.Load() != 3 || len(s.uploadWake) != 0 {
+			t.Fatal("unexpected poll", time.Since(start), reads.Load(), len(s.uploadWake))
+		}
+
+		s.diskUsageTimeout = time.Millisecond
+		free.Store(0)
+		go func() { done <- s.addDiskUsage(t.Context(), 1, true, nil) }()
+		synctest.Wait()
+		free.Store(diskFreeMargin + 1)
+		start = time.Now()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		} else if time.Since(start) != s.diskUsageTimeout || reads.Load() != 5 || len(s.uploadWake) != 0 {
+			t.Fatal("unexpected final poll", time.Since(start), reads.Load(), len(s.uploadWake))
+		}
+	})
+}
+
+func TestDiskUsageOwnBytesRetry(t *testing.T) {
+	s := &Sia{
+		diskUsage:        12,
+		diskUsageLimit:   10,
+		diskUsageTimeout: time.Second,
+		diskUsageWake:    make(chan struct{}),
+		uploadWake:       make(chan struct{}, 1),
+		diskSpace:        func(string) (uint64, uint64, error) { return diskFreeMargin + 1, diskFreeMargin + 1, nil },
+	}
+	var reads int
+	own := func() (uint64, error) {
+		reads++
+		if reads == 1 {
+			s.releaseDiskUsage(0)
+		}
+		return 12, nil
+	}
+	if err := s.addDiskUsage(t.Context(), 1, true, own); err != nil {
+		t.Fatal(err)
+	} else if reads != 2 || len(s.uploadWake) != 0 {
+		t.Fatal("unexpected", reads, len(s.uploadWake))
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	own = func() (uint64, error) {
+		s.releaseDiskUsage(0)
+		cancel()
+		return 12, nil
+	}
+	if err := s.addDiskUsage(ctx, 1, true, own); !errors.Is(err, context.Canceled) {
+		t.Fatal("unexpected", err)
+	}
+
+	s.diskUsageTimeout = time.Millisecond
+	own = func() (uint64, error) {
+		s.releaseDiskUsage(0)
+		return 12, nil
+	}
+	if err := s.addDiskUsage(t.Context(), 1, true, own); !errors.Is(err, s3errs.ErrSlowDown) {
+		t.Fatal("unexpected", err)
+	} else if s.diskUsage != 13 || len(s.uploadWake) != 0 {
+		t.Fatal("unexpected", s.diskUsage, len(s.uploadWake))
+	}
+
+	storeErr := errors.New("store panic")
+	own = func() (uint64, error) { panic(storeErr) }
+	func() {
+		defer func() {
+			if r := recover(); r != storeErr {
+				t.Fatal("unexpected panic", r)
+			}
+		}()
+		_ = s.addDiskUsage(t.Context(), 1, true, own)
+	}()
+
+	s.diskUsageTimeout = 0
+	s.diskUsageLimit = s.diskUsage + 1
+	s.diskSpace = func(string) (uint64, uint64, error) { return diskFreeMargin, diskFreeMargin + 1, nil }
+	if err := s.addDiskUsage(t.Context(), 1, true, own); !errors.Is(err, s3errs.ErrSlowDown) {
+		t.Fatal("unexpected", err)
+	}
+}
 
 func TestUploadGroup(t *testing.T) {
 	p := uploadGroup{
@@ -213,7 +325,12 @@ func TestOpenAndRemoveUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Sia{directory: dir, lockedUploads: make(map[string]*lockedUpload), logger: zap.NewNop()}
+	s := &Sia{
+		directory:     dir,
+		diskUsageWake: make(chan struct{}),
+		lockedUploads: make(map[string]*lockedUpload),
+		logger:        zap.NewNop(),
+	}
 
 	// write random data to an upload file
 	data := frand.Bytes(256)

@@ -133,12 +133,10 @@ func (s *Sia) UploadPart(ctx context.Context, bucket s3.BucketID, object string,
 	r, ingressDone := s.transfer.trackIngress(r)
 	defer ingressDone()
 
-	// allow exceeding the limit once any part has been stored so
-	// concurrent parts of the same upload can complete
-	allowExcess := func() (bool, error) {
-		return s.store.HasMultipartUpload(bucket, object, uploadID)
+	ownUsage := func() (uint64, error) {
+		return s.store.MultipartUploadSize(bucket, object, uploadID)
 	}
-	if err := s.addDiskUsage(ctx, opts.ContentLength, allowExcess); err != nil {
+	if err := s.addDiskUsage(ctx, opts.ContentLength, true, ownUsage); err != nil {
 		return nil, err
 	}
 
@@ -290,13 +288,10 @@ func (s *Sia) UploadPartCopy(ctx context.Context, srcBucket s3.BucketID, srcObje
 		return nil, err
 	}
 
-	// allow exceeding the limit once any part has been stored so concurrent
-	// parts of the same upload can complete. addDiskUsage re-evaluates this
-	// while it waits, so it must re-read rather than reuse the check above.
-	allowExcess := func() (bool, error) {
-		return s.store.HasMultipartUpload(dstBucket, dstObject, uploadID)
+	ownUsage := func() (uint64, error) {
+		return s.store.MultipartUploadSize(dstBucket, dstObject, uploadID)
 	}
-	if err := s.addDiskUsage(ctx, objRange.Length, allowExcess); err != nil {
+	if err := s.addDiskUsage(ctx, objRange.Length, true, ownUsage); err != nil {
 		return nil, err
 	}
 	var partPath string
@@ -310,10 +305,18 @@ func (s *Sia) UploadPartCopy(ctx context.Context, srcBucket s3.BucketID, srcObje
 	var src io.ReadCloser
 	if obj.FileName != nil {
 		src, err = s.openUpload(obj.FileName, obj.IsMultipart(), obj.Parts, &objRange)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// the wait above can flush the source to Sia, which removes its file
+			flushed, lookupErr := s.store.GetObject(srcBucket, srcObject, srcVersion, nil)
+			if lookupErr != nil || flushed.Attrs() != obj.Attrs() {
+				return nil, fmt.Errorf("failed to open source upload: %w", err)
+			}
+			obj = flushed
+		} else if err != nil {
 			return nil, fmt.Errorf("failed to open source upload: %w", err)
 		}
-	} else {
+	}
+	if src == nil {
 		if obj.SiaObject == nil {
 			return nil, fmt.Errorf("object missing metadata")
 		}
@@ -617,6 +620,7 @@ func (s *Sia) CompleteMultipartUpload(ctx context.Context, bucket s3.BucketID, o
 	for _, part := range dropped {
 		s.cleanupOrphan(multipartPartPath(uploadDir, part.PartNumber), part.Size)
 	}
+	s.releaseDiskUsage(0)
 
 	// calculate ETag
 	etag := s3.FormatETag(contentMD5[:], len(completed))

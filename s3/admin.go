@@ -229,6 +229,7 @@ type UploadStats struct {
 	FailedUploads    int64         `json:"failedUploads"`
 	OrphanedObjects  int64         `json:"orphanedObjects"`
 	MultipartUploads int64         `json:"multipartUploads"`
+	MultipartSize    int64         `json:"multipartSize"`
 	BufferUsed       int64         `json:"bufferUsed"`
 	BufferLimit      int64         `json:"bufferLimit"`
 	Transfer         TransferStats `json:"transfer"`
@@ -269,6 +270,10 @@ func (s UploadStats) PrometheusMetric() []prometheus.Metric {
 		{
 			Name:  "s3d_upload_multipart_uploads",
 			Value: float64(s.MultipartUploads),
+		},
+		{
+			Name:  "s3d_upload_multipart_size_bytes",
+			Value: float64(s.MultipartSize),
 		},
 		{
 			Name:  "s3d_upload_buffer_used_bytes",
