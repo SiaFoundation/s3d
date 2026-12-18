@@ -36,13 +36,17 @@ func (s *s3) putBucketVersioning(w http.ResponseWriter, r *http.Request, access 
 
 	// S3 validates the status against its schema, so an unknown one is
 	// malformed XML
-	switch config.Status {
-	case VersioningStatusEnabled, VersioningStatusSuspended:
-	default:
+	if !validVersioningStatus(config.Status) {
 		return s3errs.ErrMalformedXML
 	}
 
 	return s.backend.PutBucketVersioning(r.Context(), access.bucketID, config.Status)
+}
+
+// validVersioningStatus reports whether a bucket's versioning can be put in
+// the given state.
+func validVersioningStatus(status string) bool {
+	return status == VersioningStatusEnabled || status == VersioningStatusSuspended
 }
 
 // getBucketVersioning handles GET Bucket versioning requests.

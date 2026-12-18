@@ -1676,23 +1676,34 @@ func listObjectVersionsPageFromQuery(query url.Values) (page ListObjectVersionsP
 
 	page.MaxKeys = maxKeys
 
+	var keyMarker *string
 	if _, ok := query["key-marker"]; ok {
-		page.KeyMarker = aws.String(query.Get("key-marker"))
+		keyMarker = aws.String(query.Get("key-marker"))
 	}
+	var versionIDMarker *string
 	if _, ok := query["version-id-marker"]; ok {
-		// a version-id marker is meaningless without a key marker
-		if page.KeyMarker == nil {
-			return page, s3errs.ErrInvalidArgument
-		}
-		// the wire value "null" addresses the null version internally.
-		v := query.Get("version-id-marker")
-		if v == Null {
-			v = ""
-		}
-		page.VersionIDMarker = &v
+		versionIDMarker = aws.String(query.Get("version-id-marker"))
 	}
+	err = page.setMarkers(keyMarker, versionIDMarker)
+	return page, err
+}
 
-	return page, nil
+// setMarkers sets where the listing resumes from the wire-encoded markers.
+func (page *ListObjectVersionsPage) setMarkers(keyMarker, versionIDMarker *string) error {
+	page.KeyMarker = keyMarker
+	if versionIDMarker == nil {
+		return nil
+	} else if keyMarker == nil {
+		// a version-id marker is meaningless without a key marker
+		return s3errs.ErrInvalidArgument
+	}
+	// the wire value "null" addresses the null version internally.
+	v := *versionIDMarker
+	if v == Null {
+		v = ""
+	}
+	page.VersionIDMarker = &v
+	return nil
 }
 
 func parseClampedInt(in string, defaultValue, minValue, maxValue int64, invalid s3errs.Error) (int64, error) {

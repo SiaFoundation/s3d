@@ -274,6 +274,8 @@ func TestLifecycleConfigurationValidate(t *testing.T) {
 		{"valid date", enabled(s3.LifecycleRule{Expiration: &s3.LifecycleExpiration{Date: "2020-01-01T00:00:00.000Z"}}), nil},
 		{"id at limit", enabled(s3.LifecycleRule{ID: strings.Repeat("a", 255), Expiration: &s3.LifecycleExpiration{Days: 1}}), nil},
 		{"id too long", enabled(s3.LifecycleRule{ID: strings.Repeat("a", 256), Expiration: &s3.LifecycleExpiration{Days: 1}}), s3errs.ErrInvalidArgument},
+		{"control character in id", enabled(s3.LifecycleRule{ID: "a\x01", Expiration: &s3.LifecycleExpiration{Days: 1}}), s3errs.ErrMalformedXML},
+		{"control character in prefix", enabled(s3.LifecycleRule{Filter: &s3.LifecycleFilter{And: &s3.LifecycleAndOperator{Prefix: aws.String("logs\x01/")}}, Expiration: &s3.LifecycleExpiration{Days: 1}}), s3errs.ErrMalformedXML},
 		{"duplicate ids", s3.LifecycleConfiguration{Rules: []s3.LifecycleRule{
 			{ID: "dup", Status: s3.LifecycleStatusEnabled, Filter: &s3.LifecycleFilter{}, Expiration: &s3.LifecycleExpiration{Days: 1}},
 			{ID: "dup", Status: s3.LifecycleStatusEnabled, Filter: &s3.LifecycleFilter{}, Expiration: &s3.LifecycleExpiration{Days: 2}},

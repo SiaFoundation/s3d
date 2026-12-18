@@ -2,7 +2,11 @@ package s3
 
 import (
 	"encoding/hex"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -21,6 +25,13 @@ const (
 	// LifecycleStatusDisabled marks a lifecycle rule as inactive.
 	LifecycleStatusDisabled = "Disabled"
 )
+
+var rejectNullLifecyclePredicates = json.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+	if dec.PeekKind() == 'n' {
+		return errors.New("lifecycle filter predicates cannot be null")
+	}
+	return errors.ErrUnsupported
+})
 
 // Enabled reports whether the rule is enabled.
 func (r LifecycleRule) Enabled() bool {
@@ -278,6 +289,8 @@ func (r LifecycleRule) Validate() error {
 		return fmt.Errorf("rule must specify a Prefix or Filter: %w", s3errs.ErrMalformedXML)
 	} else if err := r.Filter.validate(); err != nil {
 		return err
+	} else if !validXMLText(r.ID) || !validXMLText(r.EffectivePrefix()) {
+		return fmt.Errorf("rule ID and Prefix must not contain characters outside the XML character range: %w", s3errs.ErrMalformedXML)
 	} else if len(r.Transitions) > 0 || len(r.NoncurrentVersionTransitions) > 0 {
 		return fmt.Errorf("transition lifecycle actions are not supported: %w", s3errs.ErrNotImplemented)
 	} else if r.Expiration == nil && r.AbortIncompleteMultipartUpload == nil && r.NoncurrentVersionExpiration == nil {
@@ -352,6 +365,13 @@ func (f *LifecycleFilter) hasSizeBounds() bool {
 	return f.And != nil && (f.And.ObjectSizeGreaterThan != nil || f.And.ObjectSizeLessThan != nil)
 }
 
+// UnmarshalJSON rejects unknown and null lifecycle filter predicates.
+func (f *LifecycleFilter) UnmarshalJSON(data []byte) error {
+	type filter LifecycleFilter
+	return json.Unmarshal(data, (*filter)(f), jsonv1.DefaultOptionsV1(),
+		json.RejectUnknownMembers(true), json.WithUnmarshalers(rejectNullLifecyclePredicates))
+}
+
 // UnmarshalXML rejects sibling Tag elements, which decoding directly into Tag
 // would silently collapse into the last one.
 func (f *LifecycleFilter) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
@@ -424,6 +444,13 @@ func validateSizeRange(greaterThan, lessThan *int64) error {
 		return fmt.Errorf("ObjectSizeGreaterThan must be less than ObjectSizeLessThan: %w", s3errs.ErrInvalidRequestLifecycleSize)
 	}
 	return nil
+}
+
+// validXMLText reports whether s only contains characters XML 1.0 allows.
+func validXMLText(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0xFFFE || r == 0xFFFF
+	})
 }
 
 // routeBucketLifecycle routes the ?lifecycle bucket subresource.

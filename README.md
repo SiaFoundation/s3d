@@ -211,6 +211,19 @@ curl -u ":change-me" -X POST http://127.0.0.1:8001/users -d '{"name":"alice"}'
 curl -u ":change-me" -X POST http://127.0.0.1:8001/keys -d '{"userName":"alice"}'
 ```
 
+Buckets can be created on behalf of a user and configured without S3
+credentials. Policies, lifecycle rules, tags, versioning and object lock are
+validated the same way as through the S3 API, and objects and versions can be
+listed a page at a time.
+
+```sh
+curl -u ":change-me" -X POST http://127.0.0.1:8001/buckets -d '{"name":"photos","owner":"alice"}'
+curl -u ":change-me" -X PUT http://127.0.0.1:8001/buckets/photos/versioning -d '{"status":"Enabled"}'
+curl -u ":change-me" -X PUT http://127.0.0.1:8001/buckets/photos/lifecycle \
+  -d '{"rules":[{"status":"Enabled","filter":{"prefix":"tmp/"},"expiration":{"days":7}}]}'
+curl -u ":change-me" "http://127.0.0.1:8001/buckets/photos/objects?prefix=2026/&limit=100"
+```
+
 ## Snapshots
 
 **Snapshots are experimental.** The commands and the format written to Sia may

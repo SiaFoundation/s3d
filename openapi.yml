@@ -18,6 +18,8 @@ tags:
     description: System administration endpoints.
   - name: users
     description: User and access key management.
+  - name: buckets
+    description: Bucket management on behalf of users.
 paths:
   /prometheus:
     get:
@@ -321,6 +323,489 @@ paths:
           description: No access key with that ID exists.
         "500":
           description: The access key could not be deleted.
+  /buckets:
+    get:
+      tags:
+        - buckets
+      summary: List buckets
+      description: >
+        Returns the buckets of every user, sorted by name.
+
+      operationId: listBuckets
+      responses:
+        "200":
+          description: The buckets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminBucket"
+        "500":
+          description: The buckets could not be listed.
+    post:
+      tags:
+        - buckets
+      summary: Create a bucket
+      description: >
+        Creates a bucket owned by an existing user. Object lock also enables versioning.
+
+      operationId: createBucket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBucketRequest"
+      responses:
+        "200":
+          description: The bucket was created.
+        "400":
+          description: The request body could not be parsed, the owner is empty, or the bucket name is invalid.
+        "404":
+          description: No user with the owner's name exists.
+        "409":
+          description: A bucket with that name already exists, whoever owns it.
+        "500":
+          description: The bucket could not be created.
+  /buckets/{name}:
+    get:
+      tags:
+        - buckets
+      summary: Get a bucket
+      description: >
+        Returns a bucket and the user that owns it.
+
+      operationId: getBucket
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The name of the bucket.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The bucket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminBucket"
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The bucket could not be loaded.
+    delete:
+      tags:
+        - buckets
+      summary: Delete a bucket
+      description: >
+        Deletes a bucket. A bucket that still holds objects, object versions, delete markers or incomplete multipart uploads cannot be deleted.
+
+      operationId: deleteBucket
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The name of the bucket to delete.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The bucket was deleted.
+        "404":
+          description: No bucket with that name exists.
+        "409":
+          description: The bucket is not empty.
+        "500":
+          description: The bucket could not be deleted.
+  /buckets/{name}/policy:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+    get:
+      tags:
+        - buckets
+      summary: Get a bucket policy
+      description: >
+        Returns the bucket's policy document exactly as it was put.
+
+      operationId: getBucketPolicy
+      responses:
+        "200":
+          description: The policy document.
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: No bucket with that name exists, or it has no policy.
+        "500":
+          description: The policy could not be loaded.
+    put:
+      tags:
+        - buckets
+      summary: Put a bucket policy
+      description: >
+        Replaces the bucket's policy. The document is validated like an S3 PutBucketPolicy request and stored verbatim.
+
+      operationId: putBucketPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: The policy was put.
+        "400":
+          description: The policy document is malformed, too large or uses unsupported elements.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The policy could not be put.
+    delete:
+      tags:
+        - buckets
+      summary: Delete a bucket policy
+      operationId: deleteBucketPolicy
+      responses:
+        "200":
+          description: The policy was deleted.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The policy could not be deleted.
+  /buckets/{name}/lifecycle:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+    get:
+      tags:
+        - buckets
+      summary: Get a bucket lifecycle configuration
+      operationId: getBucketLifecycle
+      responses:
+        "200":
+          description: The lifecycle configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LifecycleConfiguration"
+        "404":
+          description: No bucket with that name exists, or it has no lifecycle configuration.
+        "500":
+          description: The lifecycle configuration could not be loaded.
+    put:
+      tags:
+        - buckets
+      summary: Put a bucket lifecycle configuration
+      description: >
+        Replaces the bucket's lifecycle configuration. It is validated like an S3 PutBucketLifecycleConfiguration request, and rules without an ID are assigned one.
+
+      operationId: putBucketLifecycle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LifecycleConfiguration"
+      responses:
+        "200":
+          description: The lifecycle configuration was put.
+        "400":
+          description: The request body could not be parsed or the configuration is invalid.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The lifecycle configuration could not be put.
+        "501":
+          description: The configuration uses an unsupported action.
+    delete:
+      tags:
+        - buckets
+      summary: Delete a bucket lifecycle configuration
+      operationId: deleteBucketLifecycle
+      responses:
+        "200":
+          description: The lifecycle configuration was deleted.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The lifecycle configuration could not be deleted.
+  /buckets/{name}/tags:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+    get:
+      tags:
+        - buckets
+      summary: Get bucket tags
+      operationId: getBucketTags
+      responses:
+        "200":
+          description: The bucket's tag set, empty when the bucket has no tags.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketTagging"
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The tags could not be loaded.
+    put:
+      tags:
+        - buckets
+      summary: Put bucket tags
+      description: >
+        Replaces the bucket's tag set. Tags are validated like an S3 PutBucketTagging request, and an empty set removes the tags.
+
+      operationId: putBucketTags
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BucketTagging"
+      responses:
+        "200":
+          description: The tags were put.
+        "400":
+          description: The request body could not be parsed, the tag set or a tag's key or value is missing, or a tag is invalid.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The tags could not be put.
+    delete:
+      tags:
+        - buckets
+      summary: Delete bucket tags
+      operationId: deleteBucketTags
+      responses:
+        "200":
+          description: The tags were deleted.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The tags could not be deleted.
+  /buckets/{name}/versioning:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+    get:
+      tags:
+        - buckets
+      summary: Get bucket versioning
+      operationId: getBucketVersioning
+      responses:
+        "200":
+          description: The bucket's versioning status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketVersioning"
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The versioning status could not be loaded.
+    put:
+      tags:
+        - buckets
+      summary: Put bucket versioning
+      description: >
+        Enables or suspends versioning. Versioning cannot be suspended on a bucket with object lock.
+
+      operationId: putBucketVersioning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutBucketVersioningRequest"
+      responses:
+        "200":
+          description: The versioning status was put.
+        "400":
+          description: The request body could not be parsed or the status is neither Enabled nor Suspended.
+        "404":
+          description: No bucket with that name exists.
+        "409":
+          description: Versioning cannot be suspended because the bucket has object lock enabled.
+        "500":
+          description: The versioning status could not be put.
+  /buckets/{name}/objectlock:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+    get:
+      tags:
+        - buckets
+      summary: Get a bucket object lock configuration
+      operationId: getBucketObjectLock
+      responses:
+        "200":
+          description: The object lock configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectLockConfiguration"
+        "404":
+          description: No bucket with that name exists, or it does not have object lock enabled.
+        "500":
+          description: The object lock configuration could not be loaded.
+    put:
+      tags:
+        - buckets
+      summary: Put a bucket object lock configuration
+      description: >
+        Turns on object lock or replaces the bucket's default retention. Object lock cannot be turned off again, and a configuration without a rule removes the default retention. It is validated like an S3 PutObjectLockConfiguration request.
+
+      operationId: putBucketObjectLock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObjectLockConfiguration"
+      responses:
+        "200":
+          description: The object lock configuration was put.
+        "400":
+          description: The request body could not be parsed or the configuration is invalid.
+        "404":
+          description: No bucket with that name exists.
+        "409":
+          description: Versioning is not enabled on the bucket.
+        "500":
+          description: The object lock configuration could not be put.
+        "501":
+          description: The configuration uses an unsupported feature.
+  /buckets/{name}/objects:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+      - name: prefix
+        in: query
+        description: Only list keys that begin with the prefix.
+        schema:
+          type: string
+      - name: delimiter
+        in: query
+        description: Roll keys that contain the delimiter after the prefix up into common prefixes.
+        schema:
+          type: string
+      - name: marker
+        in: query
+        description: List keys after the marker, the nextMarker of the previous page.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: The maximum number of objects and common prefixes to return, between 1 and 1000.
+        schema:
+          type: integer
+          default: 100
+    get:
+      tags:
+        - buckets
+      summary: List objects
+      description: >
+        Returns a page of the bucket's objects, sorted by key.
+
+      operationId: listBucketObjects
+      responses:
+        "200":
+          description: The page of objects.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminObjectList"
+        "400":
+          description: The limit is not a non-negative number.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The objects could not be listed.
+  /buckets/{name}/versions:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of the bucket.
+        schema:
+          type: string
+      - name: prefix
+        in: query
+        description: Only list keys that begin with the prefix.
+        schema:
+          type: string
+      - name: delimiter
+        in: query
+        description: Roll keys that contain the delimiter after the prefix up into common prefixes.
+        schema:
+          type: string
+      - name: keyMarker
+        in: query
+        description: Resume the listing at this key, the nextKeyMarker of the previous page.
+        schema:
+          type: string
+      - name: versionMarker
+        in: query
+        description: Resume the listing after this version of keyMarker, the nextVersionMarker of the previous page. Requires keyMarker.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: The maximum number of versions and common prefixes to return, between 1 and 1000.
+        schema:
+          type: integer
+          default: 100
+    get:
+      tags:
+        - buckets
+      summary: List object versions
+      description: >
+        Returns a page of the bucket's object versions and delete markers, sorted by key and then newest first.
+
+      operationId: listBucketVersions
+      responses:
+        "200":
+          description: The page of versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminObjectVersionList"
+        "400":
+          description: The limit is not a non-negative number, or versionMarker was given without keyMarker.
+        "404":
+          description: No bucket with that name exists.
+        "500":
+          description: The versions could not be listed.
 components:
   securitySchemes:
     basicAuth:
@@ -527,3 +1012,263 @@ components:
         secretKey:
           type: string
           description: The secret key, between 32 and 128 characters. Generated when omitted together with accessKeyID.
+    AdminBucket:
+      type: object
+      properties:
+        name:
+          type: string
+          description: The name of the bucket.
+        owner:
+          type: string
+          description: The user that owns the bucket.
+        createdAt:
+          type: string
+          format: date-time
+          description: When the bucket was created.
+        versioning:
+          type: string
+          description: The versioning status of the bucket, empty when versioning was never configured.
+        objectLockEnabled:
+          type: boolean
+          description: Whether object lock is enabled on the bucket.
+        hasPolicy:
+          type: boolean
+          description: Whether the bucket has a policy.
+    CreateBucketRequest:
+      type: object
+      required:
+        - name
+        - owner
+      properties:
+        name:
+          type: string
+          description: The name of the bucket to create.
+        owner:
+          type: string
+          description: The user that will own the bucket. The name is matched regardless of case, and the bucket reports the name the user was created with.
+        objectLockEnabled:
+          type: boolean
+          description: Enables object lock, and with it versioning, on the bucket.
+    BucketTagging:
+      type: object
+      required:
+        - tags
+      properties:
+        tags:
+          type: array
+          description: The tag set of at most 50 tags. Keys that differ only in case are rejected, and an empty array removes the tags.
+          items:
+            $ref: "#/components/schemas/Tag"
+    Tag:
+      type: object
+      required:
+        - key
+        - value
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+          description: The tag value, which may be empty.
+    BucketVersioning:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: ["", Enabled, Suspended]
+          description: The versioning status, empty when versioning was never configured.
+    PutBucketVersioningRequest:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum: [Enabled, Suspended]
+          description: The versioning status to put.
+    LifecycleConfiguration:
+      type: object
+      required:
+        - rules
+      properties:
+        rules:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/LifecycleRule"
+    LifecycleRule:
+      type: object
+      description: A lifecycle rule, the JSON form of an S3 lifecycle Rule element. It needs at least one of expiration, noncurrentVersionExpiration and abortIncompleteMultipartUpload.
+      required:
+        - status
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [Enabled, Disabled]
+        prefix:
+          type: string
+          description: The deprecated rule level prefix. Exactly one of prefix and filter must be set.
+        filter:
+          $ref: "#/components/schemas/LifecycleFilter"
+        expiration:
+          type: object
+          properties:
+            days:
+              type: integer
+            date:
+              type: string
+            expiredObjectDeleteMarker:
+              type: boolean
+        noncurrentVersionExpiration:
+          type: object
+          properties:
+            noncurrentDays:
+              type: integer
+            newerNoncurrentVersions:
+              type: integer
+        abortIncompleteMultipartUpload:
+          type: object
+          required:
+            - daysAfterInitiation
+          properties:
+            daysAfterInitiation:
+              type: integer
+    LifecycleFilter:
+      type: object
+      additionalProperties: false
+      properties:
+        prefix:
+          type: string
+        tag:
+          $ref: "#/components/schemas/LifecycleTag"
+        objectSizeGreaterThan:
+          type: integer
+          format: int64
+        objectSizeLessThan:
+          type: integer
+          format: int64
+        and:
+          type: object
+          additionalProperties: false
+          properties:
+            prefix:
+              type: string
+            tags:
+              type: array
+              items:
+                $ref: "#/components/schemas/LifecycleTag"
+            objectSizeGreaterThan:
+              type: integer
+              format: int64
+            objectSizeLessThan:
+              type: integer
+              format: int64
+    LifecycleTag:
+      type: object
+      additionalProperties: false
+      required:
+        - key
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+          description: The tag value, empty when omitted.
+    ObjectLockConfiguration:
+      type: object
+      required:
+        - objectLockEnabled
+      properties:
+        objectLockEnabled:
+          type: string
+          enum: [Enabled]
+        rule:
+          type: object
+          required:
+            - defaultRetention
+          properties:
+            defaultRetention:
+              type: object
+              description: The retention applied to new versions. Exactly one of days and years is set.
+              required:
+                - mode
+              properties:
+                mode:
+                  type: string
+                  enum: [GOVERNANCE, COMPLIANCE]
+                days:
+                  type: integer
+                  minimum: 1
+                  maximum: 36500
+                years:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+    AdminObject:
+      type: object
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+          format: int64
+        etag:
+          type: string
+          description: The ETag, including its double quotes.
+        lastModified:
+          type: string
+          format: date-time
+    AdminObjectList:
+      type: object
+      properties:
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminObject"
+        commonPrefixes:
+          type: array
+          items:
+            type: string
+        nextMarker:
+          type: string
+          description: The marker of the next page, empty on the last page.
+    AdminObjectVersion:
+      type: object
+      properties:
+        key:
+          type: string
+        versionID:
+          type: string
+          description: The version ID, "null" for the null version.
+        isLatest:
+          type: boolean
+        isDeleteMarker:
+          type: boolean
+        size:
+          type: integer
+          format: int64
+        etag:
+          type: string
+          description: The ETag, including its double quotes. Empty for a delete marker.
+        lastModified:
+          type: string
+          format: date-time
+    AdminObjectVersionList:
+      type: object
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminObjectVersion"
+        commonPrefixes:
+          type: array
+          items:
+            type: string
+        nextKeyMarker:
+          type: string
+          description: The key marker of the next page, empty on the last page.
+        nextVersionMarker:
+          type: string
+          description: The version marker of the next page. It is also empty when the page ended at a common prefix, so only nextKeyMarker tells whether another page exists.
