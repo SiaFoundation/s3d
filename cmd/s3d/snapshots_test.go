@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"net/http/httptest"
 	"os"
@@ -51,7 +52,10 @@ func TestSnapshotScheduleCommands(t *testing.T) {
 }
 
 func TestPrepareRestoreDir(t *testing.T) {
+	orig := cfg
+	t.Cleanup(func() { cfg = orig })
 	root := t.TempDir()
+	cfg.Directory = filepath.Join(root, "data")
 
 	// a missing directory is created, parents included
 	dir := filepath.Join(root, "a", "b")
@@ -95,6 +99,17 @@ func TestPrepareRestoreDir(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 
+	// the tmp and uploads directories of the data directory are refused and
+	// not created
+	for _, name := range []string{"tmp", "uploads"} {
+		guarded := filepath.Join(cfg.Directory, name, "x")
+		if _, err := prepareRestoreDir(guarded); err == nil {
+			t.Fatal("expected an error")
+		} else if _, err := os.Stat(filepath.Dir(guarded)); !os.IsNotExist(err) {
+			t.Fatal("unexpected", err)
+		}
+	}
+
 	// a relative destination is resolved against the working directory
 	t.Chdir(root)
 	if abs, err := prepareRestoreDir("rel"); err != nil {
@@ -105,6 +120,45 @@ func TestPrepareRestoreDir(t *testing.T) {
 		t.Fatal(err)
 	} else if !info.IsDir() {
 		t.Fatal("expected a directory")
+	}
+}
+
+func TestPromptRestoreDir(t *testing.T) {
+	orig := cfg
+	origStdin := stdin
+	t.Cleanup(func() { cfg, stdin = orig, origStdin })
+	dataDir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Directory = dataDir
+	input := func(lines ...string) {
+		stdin = bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n"))
+	}
+
+	// an empty answer selects the data directory
+	input("")
+	if dir := promptRestoreDir(); dir != dataDir {
+		t.Fatal("unexpected", dir)
+	}
+
+	// a relative answer starts in the working directory
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	input("foo")
+	if dir := promptRestoreDir(); dir != filepath.Join(cwd, "foo") {
+		t.Fatal("unexpected", dir)
+	} else if _, err := os.Stat(filepath.Join(dataDir, "foo")); !os.IsNotExist(err) {
+		t.Fatal("unexpected", err)
+	}
+
+	// a data directory that holds anything is rejected and the prompt repeats
+	if err := os.WriteFile(filepath.Join(dataDir, "s3d.db"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	input("", filepath.Join(dataDir, "tmp", "x"), filepath.Join(dataDir, "uploads"), "bar")
+	if dir := promptRestoreDir(); dir != filepath.Join(cwd, "bar") {
+		t.Fatal("unexpected", dir)
 	}
 }
 

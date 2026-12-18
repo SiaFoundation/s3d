@@ -66,7 +66,8 @@ Supply a Sia object ID and --out to fetch the snapshot directly. The object ID
 is printed when a snapshot is created and by 'snapshots list'.
 
 Choose an empty folder or a path for a new folder. If s3d finds an existing
-config file, it offers to copy it into that folder.`
+config file, it offers to copy it into that folder. At the prompt an empty
+answer selects the data directory.`
 
 	snapshotsScheduleUsage = `Usage: s3d snapshots schedule [command]
 
@@ -375,12 +376,16 @@ func promptSnapshot(snapshots []sia.RemoteSnapshot) sia.RemoteSnapshot {
 }
 
 // promptRestoreDir reads the directory to restore into, repeating until one is
-// given that a restore cannot overwrite anything in.
+// given that a restore cannot overwrite anything in. An empty answer selects
+// the data directory.
 func promptRestoreDir() string {
+	dataDir, err := filepath.Abs(cfg.Directory)
+	checkFatalError("failed to resolve data directory", err)
+
 	for {
-		dir := readInput("Directory to restore into")
+		dir := readInput("Directory to restore into (default: " + dataDir + ")")
 		if dir == "" {
-			continue
+			dir = dataDir
 		}
 		abs, err := prepareRestoreDir(dir)
 		if err != nil {
@@ -409,6 +414,16 @@ func prepareRestoreDir(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
+	}
+	dataDir, err := filepath.Abs(cfg.Directory)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(dataDir, abs); err == nil {
+		top, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if strings.EqualFold(top, sia.TmpDirectory) || strings.EqualFold(top, sia.UploadsDirectory) {
+			return "", fmt.Errorf("s3d clears %s on startup, restore into another directory", filepath.Join(dataDir, top))
+		}
 	}
 	entries, err := os.ReadDir(abs)
 	if errors.Is(err, os.ErrNotExist) {
