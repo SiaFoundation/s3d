@@ -4,6 +4,8 @@ info:
   description: >
     s3d serves an admin API on a separate HTTP address for monitoring the background upload pipeline and managing users and access keys. It is always enabled and defaults to 127.0.0.1:8001. Requests are authenticated via HTTP Basic authentication using the configured admin password; the username is ignored.
 
+    JSON field names are case sensitive. Unknown or duplicate fields, invalid UTF-8 and data after the first JSON value return 400. Trailing whitespace is allowed. Omit optional fields instead of sending null. Bucket policy documents follow the S3 policy parser's rules.
+
   version: 0.3.1-beta.0
 servers:
   - url: http://127.0.0.1:8001
@@ -929,6 +931,7 @@ components:
           description: Whether the snapshot was taken by the snapshot schedule.
     SnapshotSchedule:
       type: object
+      additionalProperties: false
       description: A snapshot schedule and its retention counts. An empty expression disables scheduled snapshots. An enabled schedule requires at least one positive count.
       required:
         - expression
@@ -992,6 +995,7 @@ components:
           description: The user the key belongs to.
     CreateUserRequest:
       type: object
+      additionalProperties: false
       required:
         - name
       properties:
@@ -1000,6 +1004,7 @@ components:
           description: The name of the user to create, between 1 and 64 ASCII letters, digits or the characters +=,.@-_. Names are unique regardless of case and keep the case they were created with.
     CreateAccessKeyRequest:
       type: object
+      additionalProperties: false
       required:
         - userName
       properties:
@@ -1036,6 +1041,7 @@ components:
           description: Whether the bucket has a policy.
     CreateBucketRequest:
       type: object
+      additionalProperties: false
       required:
         - name
         - owner
@@ -1051,6 +1057,7 @@ components:
           description: Enables object lock, and with it versioning, on the bucket.
     BucketTagging:
       type: object
+      additionalProperties: false
       required:
         - tags
       properties:
@@ -1061,6 +1068,7 @@ components:
             $ref: "#/components/schemas/Tag"
     Tag:
       type: object
+      additionalProperties: false
       required:
         - key
         - value
@@ -1079,6 +1087,7 @@ components:
           description: The versioning status, empty when versioning was never configured.
     PutBucketVersioningRequest:
       type: object
+      additionalProperties: false
       required:
         - status
       properties:
@@ -1088,6 +1097,7 @@ components:
           description: The versioning status to put.
     LifecycleConfiguration:
       type: object
+      additionalProperties: false
       required:
         - rules
       properties:
@@ -1098,6 +1108,7 @@ components:
             $ref: "#/components/schemas/LifecycleRule"
     LifecycleRule:
       type: object
+      additionalProperties: false
       description: A lifecycle rule, the JSON form of an S3 lifecycle Rule element. It needs at least one of expiration, noncurrentVersionExpiration and abortIncompleteMultipartUpload.
       required:
         - status
@@ -1114,6 +1125,7 @@ components:
           $ref: "#/components/schemas/LifecycleFilter"
         expiration:
           type: object
+          additionalProperties: false
           properties:
             days:
               type: integer
@@ -1123,6 +1135,7 @@ components:
               type: boolean
         noncurrentVersionExpiration:
           type: object
+          additionalProperties: false
           properties:
             noncurrentDays:
               type: integer
@@ -1130,6 +1143,7 @@ components:
               type: integer
         abortIncompleteMultipartUpload:
           type: object
+          additionalProperties: false
           required:
             - daysAfterInitiation
           properties:
@@ -1178,6 +1192,7 @@ components:
           description: The tag value, empty when omitted.
     ObjectLockConfiguration:
       type: object
+      additionalProperties: false
       required:
         - objectLockEnabled
       properties:
@@ -1186,11 +1201,13 @@ components:
           enum: [Enabled]
         rule:
           type: object
+          additionalProperties: false
           required:
             - defaultRetention
           properties:
             defaultRetention:
               type: object
+              additionalProperties: false
               description: The retention applied to new versions. Exactly one of days and years is set.
               required:
                 - mode

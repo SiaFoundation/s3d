@@ -108,6 +108,8 @@ func TestAdminBuckets(t *testing.T) {
 	// an invalid body, name or owner is rejected
 	if s := rawStatus("not json"); s != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", s)
+	} else if s := rawStatus(`{"name":"other","owner":"alice","extra":true}`); s != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", s)
 	} else if s := rawStatus("{}"); s != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", s)
 	} else if s := status(http.MethodPost, "/buckets", s3.CreateBucketRequest{Owner: "alice"}); s != http.StatusBadRequest {
@@ -228,7 +230,14 @@ func TestAdminBucketConfig(t *testing.T) {
 	expectStatus(http.MethodGet, "/buckets/photos/policy", "", http.StatusNotFound)
 
 	// a lifecycle configuration round trips with camelCase keys
-	lifecycle := `{"rules":[{"id":"logs","status":"Enabled","filter":{"prefix":"logs/"},"expiration":{"days":30},"noncurrentVersionExpiration":{"noncurrentDays":7}}]}`
+	lifecycle := `{"rules":[
+		{"id":"logs","status":"Enabled","filter":{"prefix":"logs/"},"expiration":{"days":30},"noncurrentVersionExpiration":{"noncurrentDays":7,"newerNoncurrentVersions":2}},
+		{"id":"uploads","status":"Enabled","prefix":"uploads/","abortIncompleteMultipartUpload":{"daysAfterInitiation":7}},
+		{"id":"tag","status":"Disabled","filter":{"tag":{"key":"team","value":"media"}},"expiration":{"date":"2099-01-01"}},
+		{"id":"large","status":"Disabled","filter":{"objectSizeGreaterThan":1024},"expiration":{"days":30}},
+		{"id":"small","status":"Disabled","filter":{"objectSizeLessThan":1024},"expiration":{"days":30}},
+		{"id":"archive","status":"Enabled","filter":{"and":{"prefix":"archive/","tags":[{"key":"team","value":"media"}],"objectSizeGreaterThan":0,"objectSizeLessThan":1024}},"expiration":{"expiredObjectDeleteMarker":true}}
+	]}`
 	expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusNotFound)
 	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", lifecycle, http.StatusOK)
 	buf := expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusOK)
@@ -237,6 +246,13 @@ func TestAdminBucketConfig(t *testing.T) {
 	decode([]byte(lifecycle), &want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("lifecycle mismatch: %s", buf)
+	}
+
+	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{"prefx":"logs/"},"expiration":{"days":1}}]}`, http.StatusBadRequest)
+	expectStatus(http.MethodPut, "/buckets/photos/lifecycle", `{"rules":[{"status":"Enabled","filter":{"prefix":"logs/"},"expiration":{"days":1}}],"extra":true}`, http.StatusBadRequest)
+	decode(expectStatus(http.MethodGet, "/buckets/photos/lifecycle", "", http.StatusOK), &got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("lifecycle changed", got)
 	}
 
 	// a rule without an ID is assigned one, an invalid configuration is rejected
@@ -293,7 +309,11 @@ func TestAdminBucketConfig(t *testing.T) {
 	expectStatus(http.MethodPut, "/buckets/photos/tags", `{"tags":[{"key":"a","value":"1"},{"key":"A","value":"2"}]}`, http.StatusBadRequest)
 
 	// a missing tag set, key or value is rejected and the stored tags are kept
-	for _, invalid := range []string{`{}`, `{"tags":null}`, `{"tags":[{"key":"team"}]}`, `{"tags":[{"value":"media"}]}`} {
+	for _, invalid := range []string{
+		`{}`, `{"tags":null}`, `{"tags":[{"key":"team"}]}`, `{"tags":[{"value":"media"}]}`,
+		`{"tags":[],"extra":true}`,
+		`{"tags":[{"key":"team","value":"media","extra":true}]}`,
+	} {
 		expectStatus(http.MethodPut, "/buckets/photos/tags", invalid, http.StatusBadRequest)
 	}
 	decode(expectStatus(http.MethodGet, "/buckets/photos/tags", "", http.StatusOK), &tagging)
@@ -329,6 +349,7 @@ func TestAdminBucketConfig(t *testing.T) {
 	if versioning.Status != s3.VersioningStatusSuspended {
 		t.Fatal("unexpected status", versioning.Status)
 	}
+	expectStatus(http.MethodPut, "/buckets/photos/versioning", `{"status":"Enabled","extra":true}`, http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/photos/versioning", `{"status":"Disabled"}`, http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/photos/versioning", `{"status":""}`, http.StatusBadRequest)
 
@@ -350,6 +371,8 @@ func TestAdminBucketConfig(t *testing.T) {
 	if lock.Rule == nil || lock.Rule.DefaultRetention == nil || lock.Rule.DefaultRetention.Mode != s3.ObjectLockModeGovernance || lock.Rule.DefaultRetention.Days == nil || *lock.Rule.DefaultRetention.Days != 1 {
 		t.Fatal("unexpected configuration", lock)
 	}
+	expectStatus(http.MethodPut, "/buckets/vault/objectlock", `{"objectLockEnabled":"Enabled","rule":{"defaultRetention":{"mode":"COMPLIANCE","years":1}}}`, http.StatusOK)
+	expectStatus(http.MethodPut, "/buckets/vault/objectlock", `{"objectLockEnabled":"Enabled","extra":true}`, http.StatusBadRequest)
 	expectStatus(http.MethodPut, "/buckets/vault/objectlock", `{"objectLockEnabled":"Enabled","rule":{"defaultRetention":{"mode":"FOREVER","days":1}}}`, http.StatusBadRequest)
 
 	// object lock needs versioning enabled
