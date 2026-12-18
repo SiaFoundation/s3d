@@ -88,8 +88,8 @@ func (s *s3) authorize(r *http.Request, caller *auth.Caller, bucket, object stri
 		return &bucketAccess{caller: caller, bucket: bucket}, nil
 	}
 	if op.formAuth {
-		// the bucket is not resolved until the form is verified, so an
-		// anonymous caller cannot probe for bucket names
+		// the bucket is not resolved until the form is verified, so the error
+		// an anonymous caller gets does not reveal whether the bucket exists
 		return &bucketAccess{caller: caller, bucket: bucket}, nil
 	}
 
@@ -140,7 +140,8 @@ func (s *s3) authorize(r *http.Request, caller *auth.Caller, bucket, object stri
 }
 
 // bucketAccess resolves the caller's access to bucket. An anonymous caller gets
-// ErrAccessDenied for a missing bucket, so it cannot probe for bucket names.
+// ErrAccessDenied for a missing bucket, so the error does not reveal whether the
+// bucket exists.
 func (s *s3) bucketAccess(r *http.Request, caller *auth.Caller, bucket string) (*bucketAccess, error) {
 	info, err := s.backend.BucketAccessInfo(r.Context(), bucket)
 	if errors.Is(err, s3errs.ErrNoSuchBucket) && caller == nil {

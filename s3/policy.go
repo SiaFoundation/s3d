@@ -78,6 +78,8 @@ const (
 	actionPutBucketVersioning              = "s3:PutBucketVersioning"
 	actionGetLifecycleConfiguration        = "s3:GetLifecycleConfiguration"
 	actionPutLifecycleConfiguration        = "s3:PutLifecycleConfiguration"
+	actionGetBucketCORS                    = "s3:GetBucketCORS"
+	actionPutBucketCORS                    = "s3:PutBucketCORS"
 	actionGetBucketTagging                 = "s3:GetBucketTagging"
 	actionPutBucketTagging                 = "s3:PutBucketTagging"
 	actionGetBucketPolicy                  = "s3:GetBucketPolicy"

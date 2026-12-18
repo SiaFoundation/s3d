@@ -446,6 +446,45 @@ func TestParseTaggingXML(t *testing.T) {
 	}
 }
 
+func TestParseCORSXML(t *testing.T) {
+	const rule = `<CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule>`
+	tests := []struct {
+		name     string
+		document string
+		wantErr  error
+	}{
+		{"minimal", `<CORSConfiguration>` + rule + `</CORSConfiguration>`, nil},
+		{"byte order mark", "\ufeff<CORSConfiguration>" + rule + `</CORSConfiguration>`, nil},
+		{"namespaced", `<CORSConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` + rule + `</CORSConfiguration>`, nil},
+		{"padded max age", `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds> 60 </MaxAgeSeconds></CORSRule></CORSConfiguration>`, nil},
+		{"no rules", `<CORSConfiguration/>`, s3errs.ErrMalformedXML},
+		{"wrong root", `<Other>` + rule + `</Other>`, s3errs.ErrMalformedXML},
+		{"wrong namespace", `<CORSConfiguration xmlns="urn:wrong">` + rule + `</CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"unknown rule element", `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedHeaders>*</AllowedHeaders></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"wrong case", `<CORSConfiguration><CORSRule><allowedOrigin>*</allowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"unknown root element", `<CORSConfiguration>` + rule + `<Other/></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"repeated ID", `<CORSConfiguration><CORSRule><ID>a</ID><ID>b</ID><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"repeated max age", `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds>1</MaxAgeSeconds><MaxAgeSeconds>2</MaxAgeSeconds></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"empty max age", `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds/></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"nested element", `<CORSConfiguration><CORSRule><AllowedOrigin><Nested/></AllowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"text in rule", `<CORSConfiguration><CORSRule>junk<AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+		{"trailing element", `<CORSConfiguration>` + rule + `</CORSConfiguration><Other/>`, s3errs.ErrMalformedXML},
+		{"trailing text", `<CORSConfiguration>` + rule + `</CORSConfiguration>junk`, s3errs.ErrMalformedXML},
+		{"empty origin", `<CORSConfiguration><CORSRule><AllowedOrigin> </AllowedOrigin><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>`, s3errs.ErrMalformedXML},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := parseCORSXML([]byte(tc.document))
+			if err == nil {
+				err = config.Validate()
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestRequestTags(t *testing.T) {
 	tests := []struct {
 		name    string
